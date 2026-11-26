@@ -49,7 +49,7 @@ async fn test_git_clone_through_proxy() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -105,7 +105,7 @@ async fn test_git_push_through_proxy() {
     // Enable receive-pack on the bare repo so pushes are accepted
     let bare_repo = repos_dir.join("repo.git");
     let run_git = |args: &[&str], cwd: &Path| {
-        let output = std::process::Command::new("git")
+        let output = common::client_cmd("git")
             .args(args)
             .current_dir(cwd)
             .output()
@@ -148,7 +148,7 @@ async fn test_git_push_through_proxy() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -171,7 +171,7 @@ async fn test_git_push_through_proxy() {
     // Step 3: Push through proxy
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -181,7 +181,7 @@ async fn test_git_push_through_proxy() {
     t.assert_eq("git push exit code", &output.status.code().unwrap(), &0);
 
     // Step 4: Verify the bare repo received the push
-    let verify = std::process::Command::new("git")
+    let verify = common::client_cmd("git")
         .args(["show", "HEAD:newfile.txt"])
         .current_dir(&bare_repo)
         .output()

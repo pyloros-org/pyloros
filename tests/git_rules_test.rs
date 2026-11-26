@@ -16,7 +16,7 @@ use tempfile::TempDir;
 
 /// Helper: run a git command, assert it succeeds.
 fn run_git(args: &[&str], cwd: &Path) {
-    let output = std::process::Command::new("git")
+    let output = common::client_cmd("git")
         .args(args)
         .current_dir(cwd)
         .output()
@@ -69,7 +69,7 @@ async fn test_git_fetch_rule_blocks_push() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -91,7 +91,7 @@ async fn test_git_fetch_rule_blocks_push() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -145,7 +145,7 @@ async fn test_git_push_rule_blocks_fetch() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -222,7 +222,7 @@ async fn test_git_rule_repo_filtering() {
     let clone_allowed = tmp.path().join("clone-allowed");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/allowed.git",
@@ -242,7 +242,7 @@ async fn test_git_rule_repo_filtering() {
     let clone_other = tmp.path().join("clone-other");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/other.git",
@@ -305,7 +305,7 @@ async fn test_git_push_branch_allowed() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -328,7 +328,7 @@ async fn test_git_push_branch_allowed() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "feature/test"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -342,7 +342,7 @@ async fn test_git_push_branch_allowed() {
     );
 
     // Verify the bare repo received the push
-    let verify = std::process::Command::new("git")
+    let verify = common::client_cmd("git")
         .args(["show", "feature/test:feature.txt"])
         .current_dir(&bare_repo)
         .output()
@@ -398,7 +398,7 @@ async fn test_git_push_branch_blocked() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -423,7 +423,7 @@ async fn test_git_push_branch_blocked() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "main"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -483,7 +483,7 @@ async fn test_git_push_branch_blocked_shows_error_message() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -508,7 +508,7 @@ async fn test_git_push_branch_blocked_shows_error_message() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "main"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -713,7 +713,7 @@ async fn test_git_push_exclude_branch_blocked() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -738,7 +738,7 @@ async fn test_git_push_exclude_branch_blocked() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "main"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -798,7 +798,7 @@ async fn test_git_push_exclude_branch_allowed() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -821,7 +821,7 @@ async fn test_git_push_exclude_branch_allowed() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "feature/test"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -835,7 +835,7 @@ async fn test_git_push_exclude_branch_allowed() {
     );
 
     // Verify the bare repo received the push
-    let verify = std::process::Command::new("git")
+    let verify = common::client_cmd("git")
         .args(["show", "feature/test:feature.txt"])
         .current_dir(&bare_repo)
         .output()
@@ -891,7 +891,7 @@ async fn test_git_push_exclude_deny_wins() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -914,7 +914,7 @@ async fn test_git_push_exclude_deny_wins() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "feature/dangerous"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -974,7 +974,7 @@ async fn test_git_push_exclude_only_syntax() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -998,7 +998,7 @@ async fn test_git_push_exclude_only_syntax() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "feature/test"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -1023,7 +1023,7 @@ async fn test_git_push_exclude_only_syntax() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "main"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -1083,7 +1083,7 @@ async fn test_git_push_exclude_shows_error_message() {
     let clone_dir = tmp.path().join("cloned");
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args([
                 "clone",
                 "https://localhost/repo.git",
@@ -1108,7 +1108,7 @@ async fn test_git_push_exclude_shows_error_message() {
 
     let output = run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push", "origin", "main"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
