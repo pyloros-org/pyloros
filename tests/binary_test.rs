@@ -327,6 +327,8 @@ async fn test_binary_allowed_get_returns_200_wget() {
     let proxy_url = format!("http://testuser:testpass@127.0.0.1:{}", proxy_port);
     let mut cmd = Command::new("wget");
     cmd.env("https_proxy", &proxy_url)
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
         .env("SSL_CERT_FILE", &ca.cert_path)
         .args(["-q", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
@@ -378,6 +380,8 @@ async fn test_binary_wget_hop_by_hop_stripped() {
     let proxy_url = format!("http://testuser:testpass@127.0.0.1:{}", proxy_port);
     let mut cmd = Command::new("wget");
     cmd.env("https_proxy", &proxy_url)
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
         .env("SSL_CERT_FILE", &ca.cert_path)
         .args(["-q", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
