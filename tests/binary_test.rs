@@ -192,9 +192,17 @@ fn build_curl_command_with_auth(
         format!("http://127.0.0.1:{}", proxy_port)
     };
     let mut cmd = Command::new("curl");
-    cmd.env("HTTPS_PROXY", &proxy_url)
-        .env("SSL_CERT_FILE", ca_cert_path)
-        .args(["-s", "-S", "-w", "\n%{http_code}", "--max-time", "10", url]);
+    cmd.env("HTTPS_PROXY", &proxy_url).args([
+        "--cacert",
+        ca_cert_path,
+        "-s",
+        "-S",
+        "-w",
+        "\n%{http_code}",
+        "--max-time",
+        "10",
+        url,
+    ]);
     cmd
 }
 
@@ -329,8 +337,8 @@ async fn test_binary_allowed_get_returns_200_wget() {
     cmd.env("https_proxy", &proxy_url)
         .env_remove("no_proxy")
         .env_remove("NO_PROXY")
-        .env("SSL_CERT_FILE", &ca.cert_path)
-        .args(["-q", "-O", "-", "https://localhost/test"]);
+        .arg(format!("--ca-certificate={}", ca.cert_path))
+        .args(["-nv", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();
@@ -382,8 +390,8 @@ async fn test_binary_wget_hop_by_hop_stripped() {
     cmd.env("https_proxy", &proxy_url)
         .env_remove("no_proxy")
         .env_remove("NO_PROXY")
-        .env("SSL_CERT_FILE", &ca.cert_path)
-        .args(["-q", "-O", "-", "https://localhost/test"]);
+        .arg(format!("--ca-certificate={}", ca.cert_path))
+        .args(["-nv", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();

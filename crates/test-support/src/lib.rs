@@ -81,22 +81,21 @@ impl TestReport {
         }
     }
 
+    fn push(&self, step: Step) {
+        eprintln!("{}", step.to_report_line());
+        self.steps.lock().unwrap().push(step);
+    }
+
     pub fn setup(&self, msg: impl Display) {
-        self.steps
-            .lock()
-            .unwrap()
-            .push(Step::Setup(msg.to_string()));
+        self.push(Step::Setup(msg.to_string()));
     }
 
     pub fn action(&self, msg: impl Display) {
-        self.steps
-            .lock()
-            .unwrap()
-            .push(Step::Action(msg.to_string()));
+        self.push(Step::Action(msg.to_string()));
     }
 
     pub fn output(&self, label: &str, text: &str) {
-        self.steps.lock().unwrap().push(Step::Output {
+        self.push(Step::Output {
             label: label.to_string(),
             text: text.to_string(),
         });
@@ -111,7 +110,7 @@ impl TestReport {
         let actual_s = Self::truncate_for_display(&format!("{:?}", actual), 1000);
         let expected_s = Self::truncate_for_display(&format!("{:?}", expected), 1000);
         let msg = format!("{}: {} == {}", label, actual_s, expected_s);
-        self.steps.lock().unwrap().push(if pass {
+        self.push(if pass {
             Step::AssertPass(msg)
         } else {
             Step::AssertFail(msg.clone())
@@ -124,7 +123,7 @@ impl TestReport {
         let haystack_s = Self::truncate_for_display(&format!("{:?}", haystack), 1000);
         let needle_s = Self::truncate_for_display(&format!("{:?}", needle), 1000);
         let msg = format!("{}: {} contains {}", label, haystack_s, needle_s);
-        self.steps.lock().unwrap().push(if pass {
+        self.push(if pass {
             Step::AssertPass(msg)
         } else {
             Step::AssertFail(msg.clone())
@@ -141,7 +140,7 @@ impl TestReport {
         let haystack_s = Self::truncate_for_display(&format!("{:?}", haystack), 1000);
         let needle_s = Self::truncate_for_display(&format!("{:?}", needle), 1000);
         let msg = format!("{}: {} does not contain {}", label, haystack_s, needle_s);
-        self.steps.lock().unwrap().push(if pass {
+        self.push(if pass {
             Step::AssertPass(msg)
         } else {
             Step::AssertFail(msg.clone())
@@ -155,7 +154,7 @@ impl TestReport {
 
     pub fn assert_true(&self, label: &str, value: bool) {
         let msg = format!("{}: `{}`", label, value);
-        self.steps.lock().unwrap().push(if value {
+        self.push(if value {
             Step::AssertPass(msg)
         } else {
             Step::AssertFail(msg.clone())
@@ -168,7 +167,7 @@ impl TestReport {
         let value_s = Self::truncate_for_display(&format!("{:?}", value), 1000);
         let prefix_s = Self::truncate_for_display(&format!("{:?}", prefix), 1000);
         let msg = format!("{}: {} starts with {}", label, value_s, prefix_s);
-        self.steps.lock().unwrap().push(if pass {
+        self.push(if pass {
             Step::AssertPass(msg)
         } else {
             Step::AssertFail(msg.clone())
