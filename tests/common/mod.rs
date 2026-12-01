@@ -864,6 +864,29 @@ fn shell_escape_arg(arg: &str) -> String {
     escaped
 }
 
+/// Command for an HTTP client (git/curl/wget) with proxy and CA settings
+/// from the host environment removed, so only what the test sets applies.
+pub fn client_cmd(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    for var in [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 /// Run a subprocess and report it as a test action.
 /// The action description is auto-generated from the command program name and arguments.
 pub fn run_command_reported(
@@ -984,7 +1007,7 @@ pub type RequestLog = Arc<Mutex<Vec<String>>>;
 
 /// Locate the `git-http-backend` binary via `git --exec-path`.
 pub fn git_http_backend_path() -> std::path::PathBuf {
-    let output = std::process::Command::new("git")
+    let output = client_cmd("git")
         .arg("--exec-path")
         .output()
         .expect("git --exec-path failed");
@@ -1009,7 +1032,7 @@ pub fn create_test_repo(dir: &std::path::Path, repo_name: &str) -> std::path::Pa
     std::fs::create_dir_all(&source_dir).unwrap();
 
     let run = |args: &[&str], cwd: &std::path::Path| {
-        let output = std::process::Command::new("git")
+        let output = client_cmd("git")
             .args(args)
             .current_dir(cwd)
             .output()
@@ -1285,7 +1308,7 @@ pub fn new_lfs_lock_store() -> LfsLockStore {
 
 /// Check whether `git lfs` is available on this system.
 pub fn git_lfs_available() -> bool {
-    std::process::Command::new("git")
+    client_cmd("git")
         .args(["lfs", "version"])
         .output()
         .map(|o| o.status.success())
@@ -1643,7 +1666,7 @@ pub fn create_test_repo_with_lfs(
     std::fs::create_dir_all(&source_dir).unwrap();
 
     let run = |args: &[&str], cwd: &std::path::Path| {
-        let output = std::process::Command::new("git")
+        let output = client_cmd("git")
             .args(args)
             .current_dir(cwd)
             .output()

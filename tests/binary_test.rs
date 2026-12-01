@@ -191,10 +191,18 @@ fn build_curl_command_with_auth(
     } else {
         format!("http://127.0.0.1:{}", proxy_port)
     };
-    let mut cmd = Command::new("curl");
-    cmd.env("HTTPS_PROXY", &proxy_url)
-        .env("SSL_CERT_FILE", ca_cert_path)
-        .args(["-s", "-S", "-w", "\n%{http_code}", "--max-time", "10", url]);
+    let mut cmd = common::client_cmd("curl");
+    cmd.env("HTTPS_PROXY", &proxy_url).args([
+        "--cacert",
+        ca_cert_path,
+        "-s",
+        "-S",
+        "-w",
+        "\n%{http_code}",
+        "--max-time",
+        "10",
+        url,
+    ]);
     cmd
 }
 
@@ -217,7 +225,7 @@ fn build_curl_plain_http_command_with_auth(
     } else {
         format!("http://127.0.0.1:{}", proxy_port)
     };
-    let mut cmd = Command::new("curl");
+    let mut cmd = common::client_cmd("curl");
     cmd.env("http_proxy", &proxy_url).env("no_proxy", "").args([
         "-s",
         "-S",
@@ -325,10 +333,10 @@ async fn test_binary_allowed_get_returns_200_wget() {
     let (mut child, proxy_port) = spawn_proxy_reported(&t, &config_path);
 
     let proxy_url = format!("http://testuser:testpass@127.0.0.1:{}", proxy_port);
-    let mut cmd = Command::new("wget");
+    let mut cmd = common::client_cmd("wget");
     cmd.env("https_proxy", &proxy_url)
-        .env("SSL_CERT_FILE", &ca.cert_path)
-        .args(["-q", "-O", "-", "https://localhost/test"]);
+        .arg(format!("--ca-certificate={}", ca.cert_path))
+        .args(["-nv", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();
@@ -376,10 +384,10 @@ async fn test_binary_wget_hop_by_hop_stripped() {
     let (mut child, proxy_port) = spawn_proxy_reported(&t, &config_path);
 
     let proxy_url = format!("http://testuser:testpass@127.0.0.1:{}", proxy_port);
-    let mut cmd = Command::new("wget");
+    let mut cmd = common::client_cmd("wget");
     cmd.env("https_proxy", &proxy_url)
-        .env("SSL_CERT_FILE", &ca.cert_path)
-        .args(["-q", "-O", "-", "https://localhost/test"]);
+        .arg(format!("--ca-certificate={}", ca.cert_path))
+        .args(["-nv", "-O", "-", "https://localhost/test"]);
     let output = common::run_command_reported(&t, &mut cmd);
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();

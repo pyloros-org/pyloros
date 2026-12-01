@@ -850,7 +850,7 @@ async fn test_lfs_clone_downloads_content() {
 
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["clone", &clone_url, clone_dir.to_str().unwrap()])
             .env("HTTPS_PROXY", &proxy_url)
             .env("GIT_SSL_CAINFO", &ca.cert_path)
@@ -953,7 +953,7 @@ async fn test_lfs_push_uploads_content() {
     let clone_dir = tmp.path().join("cloned");
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["clone", &clone_url, clone_dir.to_str().unwrap()])
             .env("HTTPS_PROXY", &proxy_url)
             .env("GIT_SSL_CAINFO", &ca.cert_path)
@@ -963,7 +963,7 @@ async fn test_lfs_push_uploads_content() {
 
     // Step 2: Create a new LFS-tracked file and commit
     let run_git = |args: &[&str], cwd: &std::path::Path| {
-        let output = std::process::Command::new("git")
+        let output = common::client_cmd("git")
             .args(args)
             .current_dir(cwd)
             .output()
@@ -988,7 +988,7 @@ async fn test_lfs_push_uploads_content() {
     // Step 3: Push through proxy
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["push"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
@@ -1072,7 +1072,7 @@ async fn test_lfs_clone_blocked_without_fetch_rule() {
 
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["clone", &clone_url, clone_dir.to_str().unwrap()])
             .env(
                 "HTTPS_PROXY",
@@ -1145,7 +1145,7 @@ async fn test_lfs_locks_verify_via_git_client() {
 
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["clone", &clone_url, clone_dir.to_str().unwrap()])
             .env("HTTPS_PROXY", &proxy_url)
             .env("GIT_SSL_CAINFO", &ca.cert_path)
@@ -1156,7 +1156,7 @@ async fn test_lfs_locks_verify_via_git_client() {
     // Run `git lfs locks --verify` — this hits /info/lfs/locks/verify
     let output = common::run_command_reported(
         &t,
-        std::process::Command::new("git")
+        common::client_cmd("git")
             .args(["lfs", "locks", "--verify"])
             .current_dir(&clone_dir)
             .env("HTTPS_PROXY", &proxy_url)
