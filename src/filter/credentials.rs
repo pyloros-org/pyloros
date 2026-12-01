@@ -89,6 +89,27 @@ fn header_matches_local(actual: &str, local: &ResolvedLocalHeader) -> bool {
     middle == local.value
 }
 
+/// The value for a generated local credential named `env_name`: the one already
+/// chosen for that name in this config, else the one from the existing file, else
+/// a fresh one. Credentials that share an env-var name share one value.
+fn pick_generated(
+    chosen: &mut Vec<GeneratedSecret>,
+    existing: &HashMap<String, String>,
+    env_name: String,
+    generate: fn() -> String,
+) -> String {
+    if let Some(s) = chosen.iter().find(|s| s.env_name == env_name) {
+        return s.value.clone();
+    }
+
+    let value = existing.get(&env_name).cloned().unwrap_or_else(generate);
+    chosen.push(GeneratedSecret {
+        env_name,
+        value: value.clone(),
+    });
+    value
+}
+
 /// Engine that matches requests and injects credentials into headers.
 pub struct CredentialEngine {
     credentials: Vec<ResolvedCredential>,
@@ -159,14 +180,12 @@ impl CredentialEngine {
                                     )))?
                                     .to_string(),
                             };
-                            let value = existing
-                                .get(&env)
-                                .cloned()
-                                .unwrap_or_else(generate_random_header_value);
-                            generated_secrets.push(GeneratedSecret {
-                                env_name: env,
-                                value: value.clone(),
-                            });
+                            let value = pick_generated(
+                                &mut generated_secrets,
+                                existing,
+                                env,
+                                generate_random_header_value,
+                            );
                             ResolvedLocalHeader {
                                 prefix,
                                 value,
@@ -236,22 +255,18 @@ impl CredentialEngine {
                                     )))?
                                     .to_string(),
                             };
-                            let akid = existing
-                                .get(&akid_env)
-                                .cloned()
-                                .unwrap_or_else(generate_fake_access_key_id);
-                            let sak = existing
-                                .get(&sak_env)
-                                .cloned()
-                                .unwrap_or_else(generate_fake_secret_access_key);
-                            generated_secrets.push(GeneratedSecret {
-                                env_name: akid_env,
-                                value: akid.clone(),
-                            });
-                            generated_secrets.push(GeneratedSecret {
-                                env_name: sak_env,
-                                value: sak.clone(),
-                            });
+                            let akid = pick_generated(
+                                &mut generated_secrets,
+                                existing,
+                                akid_env,
+                                generate_fake_access_key_id,
+                            );
+                            let sak = pick_generated(
+                                &mut generated_secrets,
+                                existing,
+                                sak_env,
+                                generate_fake_secret_access_key,
+                            );
                             ResolvedLocalSigV4 {
                                 access_key_id: akid,
                                 secret_access_key: sak,
@@ -796,6 +811,34 @@ mod tests {
             "non-matching sigv4 does not need body",
             !engine.needs_body(&non_matching_ri),
         );
+    }
+
+    #[test]
+    fn test_shared_env_name_shares_generated_value() {
+        let t = test_report!("Generated credentials sharing an env-var name share one value");
+        let generated = |url: &str| Credential::Header {
+            url: url.to_string(),
+            header: "x-api-key".to_string(),
+            value: "${SHARED_TOKEN}".to_string(),
+            local: LocalHeaderConfig::Generated { env_name: None },
+        };
+        let lookup = |name: &str| (name == "SHARED_TOKEN").then(|| "real".to_string());
+        let (engine, secrets) = CredentialEngine::new_with_lookup(
+            vec![
+                generated("https://a.example.com/*"),
+                generated("https://b.example.com/*"),
+            ],
+            &Default::default(),
+            lookup,
+        )
+        .unwrap();
+        t.assert_eq("one secret written", &secrets.len(), &1usize);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", secrets[0].value.parse().unwrap());
+        for host in ["a.example.com", "b.example.com"] {
+            let ri = RequestInfo::http("GET", "https", host, None, "/", None);
+            t.assert_true(host, engine.verify_local(&ri, &headers).is_ok());
+        }
     }
 
     // --- verify_local tests ---

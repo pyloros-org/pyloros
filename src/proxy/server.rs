@@ -571,17 +571,7 @@ impl ProxyServer {
 
         // Rewrite secrets file so additions/removals from the new config are
         // reflected on disk.
-        if !new_generated.is_empty() {
-            let path = match new_config.proxy.generated_secrets_file.as_ref() {
-                Some(p) => p,
-                None => {
-                    tracing::error!(
-                        "Config reload failed: generated local credentials require generated_secrets_file"
-                    );
-                    self.reload_complete.notify_waiters();
-                    return;
-                }
-            };
+        if let Some(path) = new_config.proxy.generated_secrets_file.as_ref() {
             if let Err(e) = write_secrets_file(path, &new_generated) {
                 tracing::error!(error = %e, path = %path, "Config reload failed: cannot write secrets file");
                 self.reload_complete.notify_waiters();

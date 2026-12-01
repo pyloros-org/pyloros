@@ -269,3 +269,57 @@ local_env_name = "LOCAL_A"
 
     let _ = shutdown_tx.send(());
 }
+
+/// Removing the last generated credential on reload empties the secrets file
+/// instead of leaving the old values in it.
+#[tokio::test]
+async fn test_reload_removes_last_generated_secret() {
+    let t = test_report!("Reload drops the last generated secret from the file");
+    let ca = TestCa::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let secrets_path = dir.path().join("secrets.env");
+    let config_path = dir.path().join("config.toml");
+
+    let initial = build_config(
+        &ca,
+        &secrets_path,
+        r#"
+[[credentials]]
+url = "https://a.example.com/*"
+header = "x-a"
+value = "real-a"
+local_generated = true
+local_env_name = "LOCAL_A"
+"#,
+    );
+    std::fs::write(&config_path, &initial).unwrap();
+
+    let config = pyloros::Config::from_file(&config_path).unwrap();
+    let mut server = pyloros::ProxyServer::new(config)
+        .unwrap()
+        .with_config_path(config_path.clone());
+    let reload_tx = server.reload_trigger();
+    let reload_complete = server.reload_complete_notify();
+    let _addr = server.bind().await.unwrap().tcp_addr();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = server.serve(shutdown_rx).await;
+    });
+
+    t.assert_true(
+        "LOCAL_A present before",
+        read_secrets_file(&secrets_path).contains_key("LOCAL_A"),
+    );
+
+    std::fs::write(&config_path, build_config(&ca, &secrets_path, "")).unwrap();
+    let notified = reload_complete.notified();
+    reload_tx.send(()).await.unwrap();
+    notified.await;
+
+    t.assert_true(
+        "LOCAL_A removed",
+        !read_secrets_file(&secrets_path).contains_key("LOCAL_A"),
+    );
+
+    let _ = shutdown_tx.send(());
+}

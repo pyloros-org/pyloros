@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{ReportingClient, TestCa, TestProxy, TestUpstream, echo_handler, rule, test_client};
+use common::{
+    ReportingClient, TestCa, TestProxy, TestUpstream, echo_handler, rule, rule_with_body_log,
+    test_client,
+};
 use pyloros::config::{Credential, LocalHeaderConfig};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
@@ -421,6 +424,40 @@ async fn test_missing_local_credential_returns_403() {
     // Send without the header at all
     let resp = client.get("https://localhost/test").await;
     t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
+
+    proxy.shutdown();
+    upstream.shutdown();
+}
+
+#[tokio::test]
+async fn test_local_credential_mismatch_returns_403_with_body_logging() {
+    let t = test_report!("Wrong local credential returns 403 on a log_body rule");
+    let ca = TestCa::generate();
+    let upstream = TestUpstream::builder(&ca, echo_handler())
+        .report(&t, "echo")
+        .start()
+        .await;
+    let proxy = TestProxy::builder(
+        &ca,
+        vec![rule_with_body_log("*", "https://localhost/*")],
+        upstream.port(),
+    )
+    .credentials(vec![cred(
+        "https://localhost/*",
+        "x-api-key",
+        "real-secret",
+    )])
+    .report(&t)
+    .start()
+    .await;
+    let client = ReportingClient::new(&t, proxy.addr(), &ca);
+
+    let resp = client
+        .get_with_header("https://localhost/test", "x-api-key", "wrong-local-value")
+        .await;
+    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
+    let body = resp.text().await.unwrap();
+    t.assert_not_contains("real secret not sent", &body, "real-secret");
 
     proxy.shutdown();
     upstream.shutdown();
