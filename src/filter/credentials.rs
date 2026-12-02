@@ -266,20 +266,16 @@ fn resolve_credential(
 /// Engine that matches requests and injects credentials into headers.
 pub struct CredentialEngine {
     credentials: Vec<ResolvedCredential>,
+    generated_secrets: Vec<GeneratedSecret>,
 }
 
 impl CredentialEngine {
     /// Create a new credential engine, resolving env vars and compiling URL patterns.
-    /// Returns the engine and the full set of generated secrets (the new file contents).
-    ///
     /// `existing` maps env-var name → value from a previously written secrets file
     /// (or an empty map if none). When a credential's env-var name appears in
     /// `existing`, the value is reused so a proxy restart or reload doesn't
     /// rotate local credentials that the sandbox is still using.
-    pub fn new(
-        credentials: Vec<Credential>,
-        existing: &HashMap<String, String>,
-    ) -> Result<(Self, Vec<GeneratedSecret>)> {
+    pub fn new(credentials: Vec<Credential>, existing: &HashMap<String, String>) -> Result<Self> {
         Self::new_with_lookup(credentials, existing, |name| std::env::var(name).ok())
     }
 
@@ -291,18 +287,21 @@ impl CredentialEngine {
         credentials: Vec<Credential>,
         existing: &HashMap<String, String>,
         lookup: impl Fn(&str) -> Option<String>,
-    ) -> Result<(Self, Vec<GeneratedSecret>)> {
+    ) -> Result<Self> {
         let mut generated_secrets = Vec::new();
-        let resolved = credentials
+        let credentials = credentials
             .iter()
             .map(|cred| resolve_credential(cred, existing, &lookup, &mut generated_secrets))
             .collect::<Result<Vec<_>>>()?;
-        Ok((
-            Self {
-                credentials: resolved,
-            },
+        Ok(Self {
+            credentials,
             generated_secrets,
-        ))
+        })
+    }
+
+    /// The generated local credentials (the secrets file contents).
+    pub fn generated_secrets(&self) -> &[GeneratedSecret] {
+        &self.generated_secrets
     }
 
     /// Inject matching header credentials into the request headers.
@@ -616,7 +615,7 @@ mod tests {
     #[test]
     fn test_url_pattern_matching() {
         let t = test_report!("Credential matches request with wildcard URL");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://api.example.com/*",
                 "x-api-key",
@@ -639,7 +638,7 @@ mod tests {
     #[test]
     fn test_header_overwrite() {
         let t = test_report!("Credential overwrites existing header");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://api.example.com/*",
                 "x-api-key",
@@ -663,7 +662,7 @@ mod tests {
     #[test]
     fn test_multiple_credentials_different_headers() {
         let t = test_report!("Multiple credentials for different headers both injected");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![
                 make_credential("https://api.example.com/*", "x-api-key", "key123"),
                 make_credential("https://api.example.com/*", "authorization", "Bearer tok"),
@@ -690,7 +689,7 @@ mod tests {
     #[test]
     fn test_last_match_wins() {
         let t = test_report!("Last match wins for same header");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![
                 make_credential("https://*.example.com/*", "x-api-key", "first"),
                 make_credential("https://api.example.com/*", "x-api-key", "second"),
@@ -712,7 +711,7 @@ mod tests {
     #[test]
     fn test_no_match() {
         let t = test_report!("No match leaves headers unchanged");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://other.example.com/*",
                 "x-api-key",
@@ -731,7 +730,7 @@ mod tests {
     #[test]
     fn test_matched_credential_infos_match() {
         let t = test_report!("matched_credential_infos returns matching credentials");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://api.example.com/*",
                 "x-api-key",
@@ -754,7 +753,7 @@ mod tests {
     #[test]
     fn test_matched_credential_infos_no_match() {
         let t = test_report!("matched_credential_infos returns empty for non-matching request");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://other.example.com/*",
                 "x-api-key",
@@ -771,7 +770,7 @@ mod tests {
     #[test]
     fn test_credential_count() {
         let t = test_report!("credential_count returns correct count");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![
                 make_credential("https://a.com/*", "x-key", "a"),
                 make_credential("https://b.com/*", "x-key", "b"),
@@ -787,7 +786,7 @@ mod tests {
     #[test]
     fn test_needs_body_false_for_header_credentials() {
         let t = test_report!("needs_body returns false when only Header credentials match");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential(
                 "https://api.example.com/*",
                 "x-api-key",
@@ -803,7 +802,7 @@ mod tests {
     #[test]
     fn test_needs_body_true_for_matching_sigv4() {
         let t = test_report!("needs_body returns true for matching AwsSigV4 credential");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_sigv4_credential("https://*.amazonaws.com/*")],
             &Default::default(),
         )
@@ -836,7 +835,7 @@ mod tests {
             local: LocalHeaderConfig::Generated { env_name: None },
         };
         let lookup = |name: &str| (name == "SHARED_TOKEN").then(|| "real".to_string());
-        let (engine, secrets) = CredentialEngine::new_with_lookup(
+        let engine = CredentialEngine::new_with_lookup(
             vec![
                 generated("https://a.example.com/*"),
                 generated("https://b.example.com/*"),
@@ -845,6 +844,7 @@ mod tests {
             lookup,
         )
         .unwrap();
+        let secrets = engine.generated_secrets();
         t.assert_eq("one secret written", &secrets.len(), &1usize);
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", secrets[0].value.parse().unwrap());
@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn test_verify_local_header_value() {
         let t = test_report!("verify_local passes only the matching header value");
-        let (engine, _) = CredentialEngine::new(
+        let engine = CredentialEngine::new(
             vec![make_credential_with_local(
                 "https://api.example.com/*",
                 "x-api-key",

@@ -121,7 +121,7 @@ async fn test_credential_authorization_bearer() {
 fn test_bearer_template_prefix_handling() {
     let t = test_report!("Bearer ${TOKEN} template strips prefix on verify");
     let lookup = |name: &str| (name == "CREDTEST_REAL_TOKEN").then(|| "real-bearer-token".into());
-    let (engine, _) = pyloros::CredentialEngine::new_with_lookup(
+    let engine = pyloros::CredentialEngine::new_with_lookup(
         vec![Credential::Header {
             url: "https://localhost/*".to_string(),
             header: "authorization".to_string(),
@@ -202,8 +202,8 @@ local_generated = true
 local_env_name = "EXPLICIT_LOCAL_NAME"
 "#;
     let cfg = pyloros::Config::parse(toml).unwrap();
-    let (_engine, generated) =
-        pyloros::CredentialEngine::new(cfg.credentials, &Default::default()).unwrap();
+    let engine = pyloros::CredentialEngine::new(cfg.credentials, &Default::default()).unwrap();
+    let generated = engine.generated_secrets();
     t.assert_eq("one secret generated", &generated.len(), &1usize);
     t.assert_eq(
         "env_name from explicit field",
@@ -351,7 +351,7 @@ fn test_credential_with_env_var() {
     // process environment — set_var/remove_var are unsafe under Rust 2024 and race
     // with the parallel test threads (libtest + tokio/DNS/TLS getenv calls).
     let lookup = |name: &str| (name == "TEST_CRED_E2E_SECRET").then(|| "env-resolved-value".into());
-    let (engine, _) = pyloros::CredentialEngine::new_with_lookup(
+    let engine = pyloros::CredentialEngine::new_with_lookup(
         vec![cred(
             "https://localhost/*",
             "x-api-key",

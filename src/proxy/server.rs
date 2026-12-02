@@ -97,8 +97,6 @@ pub struct ProxyServer {
     reload_rx: Option<tokio::sync::mpsc::Receiver<()>>,
     /// Notified after each completed reload attempt (success or failure).
     reload_complete: Arc<tokio::sync::Notify>,
-    /// Generated local credentials, carried into reloads so their values are kept.
-    generated_secrets: Vec<GeneratedSecret>,
 }
 
 impl ProxyServer {
@@ -130,11 +128,13 @@ impl ProxyServer {
         };
 
         // Build credential engine
-        let (credential_engine, generated_secrets) =
-            CredentialEngine::new(config.credentials.clone(), &existing_secrets)?;
-        let credential_engine = Arc::new(credential_engine);
+        let credential_engine = Arc::new(CredentialEngine::new(
+            config.credentials.clone(),
+            &existing_secrets,
+        )?);
 
         // Write secrets file if needed
+        let generated_secrets = credential_engine.generated_secrets();
         if !generated_secrets.is_empty() {
             let path = config
                 .proxy
@@ -143,7 +143,7 @@ impl ProxyServer {
                 .ok_or_else(|| {
                     Error::config("generated local credentials require generated_secrets_file")
                 })?;
-            write_secrets_file(path, &generated_secrets)?;
+            write_secrets_file(path, generated_secrets)?;
             tracing::info!(path = %path, count = generated_secrets.len(), "Wrote generated secrets file");
         }
 
@@ -211,7 +211,6 @@ impl ProxyServer {
             reload_tx: None,
             reload_rx: None,
             reload_complete: Arc::new(tokio::sync::Notify::new()),
-            generated_secrets,
         })
     }
 
@@ -251,7 +250,6 @@ impl ProxyServer {
             reload_tx: None,
             reload_rx: None,
             reload_complete: Arc::new(tokio::sync::Notify::new()),
-            generated_secrets: Vec::new(),
         }
     }
 
@@ -551,32 +549,32 @@ impl ProxyServer {
         // Compile new credential engine, preserving any locals already in our
         // file so existing sandboxes keep working.
         let existing_secrets: std::collections::HashMap<String, String> = self
-            .generated_secrets
+            .credential_engine
+            .generated_secrets()
             .iter()
             .map(|s| (s.env_name.clone(), s.value.clone()))
             .collect();
-        let (new_creds, new_generated) = match CredentialEngine::new(
+        let new_creds = match CredentialEngine::new(
             new_config.credentials.clone(),
             &existing_secrets,
         ) {
-            Ok(pair) => pair,
+            Ok(engine) => Arc::new(engine),
             Err(e) => {
                 tracing::error!(error = %e, "Config reload failed: credential compilation error");
                 self.reload_complete.notify_waiters();
                 return;
             }
         };
-        let new_creds = Arc::new(new_creds);
 
         // Rewrite secrets file so additions/removals from the new config are
         // reflected on disk.
         if let Some(path) = new_config.proxy.generated_secrets_file.as_ref() {
-            if let Err(e) = write_secrets_file(path, &new_generated) {
+            if let Err(e) = write_secrets_file(path, new_creds.generated_secrets()) {
                 tracing::error!(error = %e, path = %path, "Config reload failed: cannot write secrets file");
                 self.reload_complete.notify_waiters();
                 return;
             }
-            tracing::info!(path = %path, count = new_generated.len(), "Rewrote generated secrets file");
+            tracing::info!(path = %path, count = new_creds.generated_secrets().len(), "Rewrote generated secrets file");
         }
 
         // Re-resolve auth credentials
@@ -621,7 +619,6 @@ impl ProxyServer {
         self.credential_engine = new_creds;
         self.resolved_auth = new_auth;
         self.config = new_config;
-        self.generated_secrets = new_generated;
 
         // Broadcast new tunnel handler to all listeners (proxy + direct HTTPS)
         let _ = tunnel_handler_tx.send(Arc::new(self.make_tunnel_handler()));
