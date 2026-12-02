@@ -9,6 +9,10 @@ Evaluated shelling out to `openssl` CLI for cert generation — it would only re
 ~85 lines of rcgen code while adding a runtime system dependency, fork+exec latency
 on the per-host hot path, and temp file management. Not worth the tradeoff.
 
+## AWS SigV4: own implementation on `ring`, not `aws-sigv4`
+
+SigV4 signing and verification live in `src/filter/sigv4.rs` on top of `ring`. The `aws-sigv4` crate (1.3.8) would replace most of it, but adds 15 crates to Cargo.lock (six `aws-smithy-*`/`aws-*` crates, a second `http`/`http-body`, `sha2`/`hmac` duplicating `ring`), so we keep our own for now. The crate handles `UNSIGNED-PAYLOAD`/streaming payload hashes, which ours doesn't, and S3's URI encoding rules, which ours may not (unverified).
+
 ## E2E Test Architecture
 
 E2E tests exercise the full request flow: client → proxy (MITM) → upstream → response.
