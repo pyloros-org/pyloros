@@ -248,6 +248,25 @@ pub fn sign_request(
     )
 }
 
+/// How far `X-Amz-Date` may be from the proxy's clock, as AWS allows.
+pub const MAX_CLOCK_SKEW: time::Duration = time::Duration::minutes(15);
+
+/// Parse an `X-Amz-Date` value (`YYYYMMDDTHHMMSSZ`).
+fn parse_amz_date(s: &str) -> Option<time::OffsetDateTime> {
+    if s.len() != 16 || !s.is_ascii() || &s[8..9] != "T" || !s.ends_with('Z') {
+        return None;
+    }
+    let n = |a: usize, b: usize| s[a..b].parse::<u8>().ok();
+    let date = time::Date::from_calendar_date(
+        s[0..4].parse().ok()?,
+        time::Month::try_from(n(4, 6)?).ok()?,
+        n(6, 8)?,
+    )
+    .ok()?;
+    let t = time::Time::from_hms(n(9, 11)?, n(11, 13)?, n(13, 15)?).ok()?;
+    Some(time::PrimitiveDateTime::new(date, t).assume_utc())
+}
+
 /// Verify a request's SigV4 signature against local credentials.
 ///
 /// Reconstructs the canonical request and computes the expected signature
@@ -256,6 +275,7 @@ pub fn sign_request(
 /// `all_headers` should contain all request headers (lowercase name, trimmed value),
 /// NOT including `authorization` but INCLUDING `x-amz-date`, `x-amz-content-sha256`,
 /// and `x-amz-security-token` if present.
+/// `X-Amz-Date` must be within [`MAX_CLOCK_SKEW`] of `now`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_request_signature(
     local_access_key_id: &str,
@@ -266,6 +286,7 @@ pub fn verify_request_signature(
     all_headers: &[(String, String)],
     body: &[u8],
     auth_header: &str,
+    now: time::OffsetDateTime,
 ) -> bool {
     let parsed = match parse_authorization(auth_header) {
         Some(p) => p,
@@ -282,6 +303,10 @@ pub fn verify_request_signature(
         Some((_, v)) => v.clone(),
         None => return false,
     };
+    match parse_amz_date(&amz_date) {
+        Some(signed_at) if (now - signed_at).abs() <= MAX_CLOCK_SKEW => {}
+        _ => return false,
+    }
 
     // Body hash
     let payload_hash = sha256_hex(body);
@@ -609,16 +634,22 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
         ];
         let empty: &[u8] = b"";
-        // (case, body signed with KEY/SECRET, key ID and secret to verify with, body verified, expected)
+        let signed_at = parse_amz_date("20250315T100000Z").unwrap();
+        // (case, body signed with KEY/SECRET, key ID and secret to verify with, body verified,
+        //  minutes between signing and verifying, expected)
         let cases = [
-            ("valid, empty body", empty, KEY, SECRET, empty, true),
-            ("valid, with body", body, KEY, SECRET, body, true),
+            ("valid, empty body", empty, KEY, SECRET, empty, 0, true),
+            ("valid, with body", body, KEY, SECRET, body, 0, true),
+            ("signed 14 min ago", empty, KEY, SECRET, empty, 14, true),
+            ("signed 16 min ago", empty, KEY, SECRET, empty, 16, false),
+            ("signed 16 min ahead", empty, KEY, SECRET, empty, -16, false),
             (
                 "wrong secret",
                 empty,
                 KEY,
                 "WRONGSECRETWRONGSECRETWRONGSECRETWRONGSE",
                 empty,
+                0,
                 false,
             ),
             (
@@ -627,11 +658,12 @@ mod tests {
                 "AKIAWRONGKEYID12345",
                 SECRET,
                 empty,
+                0,
                 false,
             ),
-            ("tampered body", body, KEY, SECRET, b"tampered", false),
+            ("tampered body", body, KEY, SECRET, b"tampered", 0, false),
         ];
-        for (case, signed_body, key_id, secret, verified_body, expected) in cases {
+        for (case, signed_body, key_id, secret, verified_body, minutes_later, expected) in cases {
             let mut headers = base_headers.clone();
             let mut auth = String::new();
             for (name, value) in sign_request_at(
@@ -664,12 +696,23 @@ mod tests {
                 &headers,
                 verified_body,
                 &auth,
+                signed_at + time::Duration::minutes(minutes_later),
             );
             t.assert_eq(case, &ok, &expected);
         }
         t.assert_true(
             "non-AWS auth header rejected",
-            !verify_request_signature(KEY, SECRET, "GET", "/", "", &[], b"", "Bearer some-token"),
+            !verify_request_signature(
+                KEY,
+                SECRET,
+                "GET",
+                "/",
+                "",
+                &[],
+                b"",
+                "Bearer some-token",
+                signed_at,
+            ),
         );
     }
 }

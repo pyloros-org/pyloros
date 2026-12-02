@@ -572,6 +572,7 @@ impl CredentialEngine {
                         &all_headers,
                         body,
                         auth_header,
+                        time::OffsetDateTime::now_utc(),
                     ) {
                         return Err(LocalCredentialMismatch {
                             credential_url: url_display.clone(),

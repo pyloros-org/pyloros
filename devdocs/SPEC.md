@@ -587,6 +587,7 @@ Every credential entry must have a corresponding **local credential** — a subs
 **Verification rules:**
 - Header credentials: when the real value is `prefix${VAR}suffix`, the incoming header must start with `prefix`, end with `suffix`, and the middle must equal the local secret. For `value = "Bearer ${TOKEN}"`, the agent sends `Authorization: Bearer <local-token>` and the proxy strips the `Bearer ` prefix before comparing. For literal real values (no `${VAR}`), the entire header value must match the local secret exactly.
 - SigV4 credentials: the proxy performs full SigV4 signature verification using the local `access_key_id` and `secret_access_key`, ensuring the agent actually possesses the local secret key (not just the key ID)
+- SigV4 credentials: the request's `X-Amz-Date` must be within 15 minutes of the proxy's clock (the same window AWS enforces); otherwise it is a mismatch. Without this, a captured signed request could be replayed indefinitely, since the proxy re-signs it with a fresh date.
 - On mismatch the audit entry includes the failing credential's `type` and `url_pattern` so operators can identify which rule the sandbox failed against.
 
 **Generated value formats:**
