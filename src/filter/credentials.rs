@@ -110,6 +110,158 @@ fn pick_generated(
     value
 }
 
+/// Resolve one configured credential: env vars, URL pattern and its local
+/// credential. Generated local values are taken from or added to `generated_secrets`.
+fn resolve_credential(
+    cred: &Credential,
+    existing: &HashMap<String, String>,
+    lookup: &impl Fn(&str) -> Option<String>,
+    generated_secrets: &mut Vec<GeneratedSecret>,
+) -> Result<ResolvedCredential> {
+    match cred {
+        Credential::Header {
+            url,
+            header,
+            value,
+            local,
+        } => {
+            let template = parse_credential_template(value)?;
+            let resolved_value = template.resolve_with(&lookup)?;
+            let url_pattern = UrlPattern::new(url)?;
+
+            let (prefix, suffix) = match &template {
+                CredentialTemplate::Variable { prefix, suffix, .. } => {
+                    (prefix.clone(), suffix.clone())
+                }
+                CredentialTemplate::Literal(_) => (String::new(), String::new()),
+            };
+
+            let resolved_local = match local {
+                LocalHeaderConfig::Value(v) => {
+                    let local_value = resolve_credential_value_with(v, &lookup)?;
+                    ResolvedLocalHeader {
+                        prefix,
+                        value: local_value,
+                        suffix,
+                    }
+                }
+                LocalHeaderConfig::Generated { env_name } => {
+                    let env = match env_name.as_deref() {
+                        Some(n) => n.to_string(),
+                        None => template
+                            .var_name()
+                            .ok_or_else(|| Error::config(format!(
+                                "header credential at {} with local_generated requires local_env_name when `value` has no ${{VAR}} placeholder",
+                                url
+                            )))?
+                            .to_string(),
+                    };
+                    let value = pick_generated(
+                        generated_secrets,
+                        existing,
+                        env,
+                        generate_random_header_value,
+                    );
+                    ResolvedLocalHeader {
+                        prefix,
+                        value,
+                        suffix,
+                    }
+                }
+            };
+
+            Ok(ResolvedCredential::Header {
+                url_pattern,
+                url_display: url.clone(),
+                header: header.to_lowercase(),
+                value: resolved_value,
+                local: resolved_local,
+            })
+        }
+        Credential::AwsSigV4 {
+            url,
+            access_key_id,
+            secret_access_key,
+            session_token,
+            local,
+        } => {
+            let akid_template = parse_credential_template(access_key_id)?;
+            let sak_template = parse_credential_template(secret_access_key)?;
+            let resolved_akid = akid_template.resolve_with(&lookup)?;
+            let resolved_sak = sak_template.resolve_with(&lookup)?;
+            let session_token = session_token
+                .as_deref()
+                .map(|t| resolve_credential_value_with(t, &lookup))
+                .transpose()?;
+            let url_pattern = UrlPattern::new(url)?;
+
+            let resolved_local = match local {
+                LocalSigV4Config::Explicit {
+                    access_key_id: local_akid,
+                    secret_access_key: local_sak,
+                } => {
+                    let akid = resolve_credential_value_with(local_akid, &lookup)?;
+                    let sak = resolve_credential_value_with(local_sak, &lookup)?;
+                    ResolvedLocalSigV4 {
+                        access_key_id: akid,
+                        secret_access_key: sak,
+                    }
+                }
+                LocalSigV4Config::Generated {
+                    access_key_id_env_name,
+                    secret_access_key_env_name,
+                } => {
+                    let akid_env = match access_key_id_env_name.as_deref() {
+                        Some(n) => n.to_string(),
+                        None => akid_template
+                            .var_name()
+                            .ok_or_else(|| Error::config(format!(
+                                "aws-sigv4 credential at {} with local_generated requires local_access_key_id_env_name when `access_key_id` has no ${{VAR}} placeholder",
+                                url
+                            )))?
+                            .to_string(),
+                    };
+                    let sak_env = match secret_access_key_env_name.as_deref() {
+                        Some(n) => n.to_string(),
+                        None => sak_template
+                            .var_name()
+                            .ok_or_else(|| Error::config(format!(
+                                "aws-sigv4 credential at {} with local_generated requires local_secret_access_key_env_name when `secret_access_key` has no ${{VAR}} placeholder",
+                                url
+                            )))?
+                            .to_string(),
+                    };
+                    let akid = pick_generated(
+                        generated_secrets,
+                        existing,
+                        akid_env,
+                        generate_fake_access_key_id,
+                    );
+                    let sak = pick_generated(
+                        generated_secrets,
+                        existing,
+                        sak_env,
+                        generate_fake_secret_access_key,
+                    );
+                    ResolvedLocalSigV4 {
+                        access_key_id: akid,
+                        secret_access_key: sak,
+                    }
+                }
+            };
+
+            Ok(ResolvedCredential::AwsSigV4 {
+                url_pattern,
+                url_display: url.clone(),
+                access_key_id: resolved_akid,
+                secret_access_key: resolved_sak,
+                session_token,
+                local: resolved_local,
+            })
+        }
+    }
+}
+
 /// Engine that matches requests and injects credentials into headers.
 pub struct CredentialEngine {
     credentials: Vec<ResolvedCredential>,
@@ -139,152 +291,11 @@ impl CredentialEngine {
         existing: &HashMap<String, String>,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<(Self, Vec<GeneratedSecret>)> {
-        let mut resolved = Vec::with_capacity(credentials.len());
         let mut generated_secrets = Vec::new();
-        for cred in &credentials {
-            match cred {
-                Credential::Header {
-                    url,
-                    header,
-                    value,
-                    local,
-                } => {
-                    let template = parse_credential_template(value)?;
-                    let resolved_value = template.resolve_with(&lookup)?;
-                    let url_pattern = UrlPattern::new(url)?;
-
-                    let (prefix, suffix) = match &template {
-                        CredentialTemplate::Variable { prefix, suffix, .. } => {
-                            (prefix.clone(), suffix.clone())
-                        }
-                        CredentialTemplate::Literal(_) => (String::new(), String::new()),
-                    };
-
-                    let resolved_local = match local {
-                        LocalHeaderConfig::Value(v) => {
-                            let local_value = resolve_credential_value_with(v, &lookup)?;
-                            ResolvedLocalHeader {
-                                prefix,
-                                value: local_value,
-                                suffix,
-                            }
-                        }
-                        LocalHeaderConfig::Generated { env_name } => {
-                            let env = match env_name.as_deref() {
-                                Some(n) => n.to_string(),
-                                None => template
-                                    .var_name()
-                                    .ok_or_else(|| Error::config(format!(
-                                        "header credential at {} with local_generated requires local_env_name when `value` has no ${{VAR}} placeholder",
-                                        url
-                                    )))?
-                                    .to_string(),
-                            };
-                            let value = pick_generated(
-                                &mut generated_secrets,
-                                existing,
-                                env,
-                                generate_random_header_value,
-                            );
-                            ResolvedLocalHeader {
-                                prefix,
-                                value,
-                                suffix,
-                            }
-                        }
-                    };
-
-                    resolved.push(ResolvedCredential::Header {
-                        url_pattern,
-                        url_display: url.clone(),
-                        header: header.to_lowercase(),
-                        value: resolved_value,
-                        local: resolved_local,
-                    });
-                }
-                Credential::AwsSigV4 {
-                    url,
-                    access_key_id,
-                    secret_access_key,
-                    session_token,
-                    local,
-                } => {
-                    let akid_template = parse_credential_template(access_key_id)?;
-                    let sak_template = parse_credential_template(secret_access_key)?;
-                    let resolved_akid = akid_template.resolve_with(&lookup)?;
-                    let resolved_sak = sak_template.resolve_with(&lookup)?;
-                    let session_token = session_token
-                        .as_deref()
-                        .map(|t| resolve_credential_value_with(t, &lookup))
-                        .transpose()?;
-                    let url_pattern = UrlPattern::new(url)?;
-
-                    let resolved_local = match local {
-                        LocalSigV4Config::Explicit {
-                            access_key_id: local_akid,
-                            secret_access_key: local_sak,
-                        } => {
-                            let akid = resolve_credential_value_with(local_akid, &lookup)?;
-                            let sak = resolve_credential_value_with(local_sak, &lookup)?;
-                            ResolvedLocalSigV4 {
-                                access_key_id: akid,
-                                secret_access_key: sak,
-                            }
-                        }
-                        LocalSigV4Config::Generated {
-                            access_key_id_env_name,
-                            secret_access_key_env_name,
-                        } => {
-                            let akid_env = match access_key_id_env_name.as_deref() {
-                                Some(n) => n.to_string(),
-                                None => akid_template
-                                    .var_name()
-                                    .ok_or_else(|| Error::config(format!(
-                                        "aws-sigv4 credential at {} with local_generated requires local_access_key_id_env_name when `access_key_id` has no ${{VAR}} placeholder",
-                                        url
-                                    )))?
-                                    .to_string(),
-                            };
-                            let sak_env = match secret_access_key_env_name.as_deref() {
-                                Some(n) => n.to_string(),
-                                None => sak_template
-                                    .var_name()
-                                    .ok_or_else(|| Error::config(format!(
-                                        "aws-sigv4 credential at {} with local_generated requires local_secret_access_key_env_name when `secret_access_key` has no ${{VAR}} placeholder",
-                                        url
-                                    )))?
-                                    .to_string(),
-                            };
-                            let akid = pick_generated(
-                                &mut generated_secrets,
-                                existing,
-                                akid_env,
-                                generate_fake_access_key_id,
-                            );
-                            let sak = pick_generated(
-                                &mut generated_secrets,
-                                existing,
-                                sak_env,
-                                generate_fake_secret_access_key,
-                            );
-                            ResolvedLocalSigV4 {
-                                access_key_id: akid,
-                                secret_access_key: sak,
-                            }
-                        }
-                    };
-
-                    resolved.push(ResolvedCredential::AwsSigV4 {
-                        url_pattern,
-                        url_display: url.clone(),
-                        access_key_id: resolved_akid,
-                        secret_access_key: resolved_sak,
-                        session_token,
-                        local: resolved_local,
-                    });
-                }
-            }
-        }
+        let resolved = credentials
+            .iter()
+            .map(|cred| resolve_credential(cred, existing, &lookup, &mut generated_secrets))
+            .collect::<Result<Vec<_>>>()?;
         Ok((
             Self {
                 credentials: resolved,
