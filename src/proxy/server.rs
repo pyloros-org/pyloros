@@ -97,8 +97,7 @@ pub struct ProxyServer {
     reload_rx: Option<tokio::sync::mpsc::Receiver<()>>,
     /// Notified after each completed reload attempt (success or failure).
     reload_complete: Arc<tokio::sync::Notify>,
-    /// Generated secrets from local credentials (written to env file at startup).
-    #[allow(dead_code)]
+    /// Generated local credentials, carried into reloads so their values are kept.
     generated_secrets: Vec<GeneratedSecret>,
 }
 
