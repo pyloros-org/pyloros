@@ -798,54 +798,30 @@ fn read_secrets_file(path: &str) -> Result<std::collections::HashMap<String, Str
     Ok(map)
 }
 
-/// Write generated secrets to a KEY=value env file with restricted permissions.
-///
-/// On Unix the file is opened with mode 0o600 atomically (no chmod-after-create
-/// window in which a third party could read the file). On non-Unix platforms
-/// permissions are not set explicitly.
+/// Write generated secrets to a KEY=value env file with 0600 permissions (Unix),
+/// via a temp file in the same directory renamed over the target, so readers
+/// never see a partially written file.
 fn write_secrets_file(path: &str, secrets: &[GeneratedSecret]) -> Result<()> {
     use std::io::Write;
     let path = std::path::Path::new(path);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            Error::config(format!(
-                "cannot create directory for secrets file '{}': {}",
-                path.display(),
-                e
-            ))
-        })?;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-        // If the file already exists with broader permissions, OpenOptions::mode
-        // is a no-op for the existing file — fix it explicitly.
-        if path.exists() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    let mut file = opts.open(path).map_err(|e| {
+    let err = |what: &str, e: std::io::Error| {
         Error::config(format!(
-            "cannot create secrets file '{}': {}",
+            "cannot {} secrets file '{}': {}",
+            what,
             path.display(),
             e
         ))
-    })?;
+    };
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    std::fs::create_dir_all(dir).map_err(|e| err("create directory for", e))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| err("create", e))?;
     for secret in secrets {
-        writeln!(file, "{}={}", secret.env_name, secret.value).map_err(|e| {
-            Error::config(format!(
-                "cannot write secrets file '{}': {}",
-                path.display(),
-                e
-            ))
-        })?;
+        writeln!(tmp, "{}={}", secret.env_name, secret.value).map_err(|e| err("write", e))?;
     }
+    tmp.persist(path).map_err(|e| err("replace", e.error))?;
     Ok(())
 }
 

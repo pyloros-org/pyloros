@@ -323,3 +323,43 @@ local_env_name = "LOCAL_A"
 
     let _ = shutdown_tx.send(());
 }
+
+/// The secrets file is replaced by rename, not rewritten in place: a sandbox
+/// reading it mid-write sees either the old or the new file, never a partial one.
+/// The new file is 0600 even when the old one had broader permissions.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_secrets_file_replaced_atomically() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let t = test_report!("Secrets file is replaced via rename with 0600 permissions");
+    let ca = TestCa::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let secrets_path = dir.path().join("secrets.env");
+    std::fs::write(&secrets_path, "OTHER=x\n").unwrap();
+    std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let old_ino = std::fs::metadata(&secrets_path).unwrap().ino();
+
+    let config_toml = build_config(
+        &ca,
+        &secrets_path,
+        r#"
+[[credentials]]
+url = "https://example.com/*"
+header = "x-api-key"
+value = "real-secret"
+local_generated = true
+local_env_name = "LOCAL_API_KEY"
+"#,
+    );
+    let _server = pyloros::ProxyServer::new(pyloros::Config::parse(&config_toml).unwrap()).unwrap();
+
+    let meta = std::fs::metadata(&secrets_path).unwrap();
+    t.assert_true("file replaced (new inode)", meta.ino() != old_ino);
+    t.assert_eq("mode is 0600", &(meta.mode() & 0o777), &0o600);
+    t.assert_true(
+        "new file has LOCAL_API_KEY",
+        read_secrets_file(&secrets_path).contains_key("LOCAL_API_KEY"),
+    );
+    let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+    t.assert_eq("no temp files left behind", &leftovers, &1);
+}
