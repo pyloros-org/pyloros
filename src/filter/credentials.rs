@@ -2,6 +2,7 @@
 
 use hyper::header::HeaderMap;
 use std::collections::HashMap;
+use subtle::ConstantTimeEq;
 
 use super::matcher::UrlPattern;
 use crate::config::{
@@ -86,7 +87,7 @@ fn header_matches_local(actual: &str, local: &ResolvedLocalHeader) -> bool {
         return false;
     }
     let middle = &actual[local.prefix.len()..actual.len() - local.suffix.len()];
-    super::sigv4::constant_time_eq(middle.as_bytes(), local.value.as_bytes())
+    middle.as_bytes().ct_eq(local.value.as_bytes()).into()
 }
 
 /// The value for a generated local credential named `env_name`: the one already
