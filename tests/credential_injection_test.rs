@@ -375,90 +375,55 @@ fn test_credential_with_env_var() {
 
 #[tokio::test]
 async fn test_local_credential_mismatch_returns_403() {
-    let t = test_report!("Wrong local credential returns 403 Forbidden");
+    let t = test_report!("Wrong or missing local credential returns 403 Forbidden");
+    // (case, log_body rule, x-api-key header sent)
+    let cases = [
+        ("wrong", false, Some("wrong-local-value")),
+        ("missing", false, None),
+        ("wrong, log_body", true, Some("wrong-local-value")),
+        ("missing, log_body", true, None),
+    ];
     let ca = TestCa::generate();
     let upstream = TestUpstream::builder(&ca, echo_handler())
         .report(&t, "echo")
         .start()
         .await;
-    let proxy = TestProxy::builder(&ca, vec![rule("*", "https://localhost/*")], upstream.port())
-        .credentials(vec![cred(
-            "https://localhost/*",
-            "x-api-key",
+    for (case, log_body, header) in cases {
+        let r = if log_body {
+            rule_with_body_log("*", "https://localhost/*")
+        } else {
+            rule("*", "https://localhost/*")
+        };
+        let proxy = TestProxy::builder(&ca, vec![r], upstream.port())
+            .credentials(vec![cred(
+                "https://localhost/*",
+                "x-api-key",
+                "real-secret",
+            )])
+            .report(&t)
+            .start()
+            .await;
+        let client = ReportingClient::new(&t, proxy.addr(), &ca);
+        let resp = match header {
+            Some(v) => {
+                client
+                    .get_with_header("https://localhost/test", "x-api-key", v)
+                    .await
+            }
+            None => client.get("https://localhost/test").await,
+        };
+        t.assert_eq(
+            &format!("{case}: status 403"),
+            &resp.status().as_u16(),
+            &403u16,
+        );
+        let body = resp.text().await.unwrap();
+        t.assert_not_contains(
+            &format!("{case}: real secret not sent"),
+            &body,
             "real-secret",
-        )])
-        .report(&t)
-        .start()
-        .await;
-    let client = ReportingClient::new(&t, proxy.addr(), &ca);
-
-    // Send wrong local value
-    let resp = client
-        .get_with_header("https://localhost/test", "x-api-key", "wrong-local-value")
-        .await;
-    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
-
-    proxy.shutdown();
-    upstream.shutdown();
-}
-
-#[tokio::test]
-async fn test_missing_local_credential_returns_403() {
-    let t = test_report!("Missing local credential returns 403 Forbidden");
-    let ca = TestCa::generate();
-    let upstream = TestUpstream::builder(&ca, echo_handler())
-        .report(&t, "echo")
-        .start()
-        .await;
-    let proxy = TestProxy::builder(&ca, vec![rule("*", "https://localhost/*")], upstream.port())
-        .credentials(vec![cred(
-            "https://localhost/*",
-            "x-api-key",
-            "real-secret",
-        )])
-        .report(&t)
-        .start()
-        .await;
-    let client = ReportingClient::new(&t, proxy.addr(), &ca);
-
-    // Send without the header at all
-    let resp = client.get("https://localhost/test").await;
-    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
-
-    proxy.shutdown();
-    upstream.shutdown();
-}
-
-#[tokio::test]
-async fn test_local_credential_mismatch_returns_403_with_body_logging() {
-    let t = test_report!("Wrong local credential returns 403 on a log_body rule");
-    let ca = TestCa::generate();
-    let upstream = TestUpstream::builder(&ca, echo_handler())
-        .report(&t, "echo")
-        .start()
-        .await;
-    let proxy = TestProxy::builder(
-        &ca,
-        vec![rule_with_body_log("*", "https://localhost/*")],
-        upstream.port(),
-    )
-    .credentials(vec![cred(
-        "https://localhost/*",
-        "x-api-key",
-        "real-secret",
-    )])
-    .report(&t)
-    .start()
-    .await;
-    let client = ReportingClient::new(&t, proxy.addr(), &ca);
-
-    let resp = client
-        .get_with_header("https://localhost/test", "x-api-key", "wrong-local-value")
-        .await;
-    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
-    let body = resp.text().await.unwrap();
-    t.assert_not_contains("real secret not sent", &body, "real-secret");
-
-    proxy.shutdown();
+        );
+        proxy.shutdown();
+    }
     upstream.shutdown();
 }
