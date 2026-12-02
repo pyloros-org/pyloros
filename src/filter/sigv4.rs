@@ -336,11 +336,15 @@ pub fn verify_request_signature(
     );
     let expected_signature = hex_encode(&hmac_sha256(&signing_key, string_to_sign.as_bytes()));
 
-    // Use HMAC-based comparison to avoid timing side channels.
-    // We compute HMAC(expected) and verify against HMAC(actual) using the same key.
-    let cmp_key = hmac::Key::new(hmac::HMAC_SHA256, b"sigv4-verify");
-    let expected_tag = hmac::sign(&cmp_key, expected_signature.as_bytes());
-    hmac::verify(&cmp_key, parsed.signature.as_bytes(), expected_tag.as_ref()).is_ok()
+    constant_time_eq(parsed.signature.as_bytes(), expected_signature.as_bytes())
+}
+
+/// Compare secrets without leaking, through timing, where they differ: both sides
+/// go through HMAC and `hmac::verify` compares the tags in constant time.
+pub(crate) fn constant_time_eq(actual: &[u8], expected: &[u8]) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, b"pyloros-constant-time-eq");
+    let expected_tag = hmac::sign(&key, expected);
+    hmac::verify(&key, actual, expected_tag.as_ref()).is_ok()
 }
 
 #[cfg(test)]

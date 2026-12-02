@@ -86,7 +86,7 @@ fn header_matches_local(actual: &str, local: &ResolvedLocalHeader) -> bool {
         return false;
     }
     let middle = &actual[local.prefix.len()..actual.len() - local.suffix.len()];
-    middle == local.value
+    super::sigv4::constant_time_eq(middle.as_bytes(), local.value.as_bytes())
 }
 
 /// The value for a generated local credential named `env_name`: the one already
