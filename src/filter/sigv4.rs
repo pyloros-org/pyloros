@@ -599,238 +599,77 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_request_signature_valid() {
-        let t = test_report!("verify_request_signature accepts valid signature");
-        let key_id = "AKIAIOSFODNN7EXAMPLE";
-        let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
-        let base_headers = vec![("host".to_string(), "sts.amazonaws.com".to_string())];
-        let body = b"";
-
-        // Sign a request
-        let signed = sign_request_at(
-            key_id,
-            secret,
-            None,
-            "GET",
-            "/",
-            "",
-            &base_headers,
-            body,
-            "us-east-1",
-            "sts",
-            "20250101",
-            "20250101T120000Z",
-        );
-
-        let auth_header = signed
-            .iter()
-            .find(|(n, _)| n == "authorization")
-            .map(|(_, v)| v.clone())
-            .unwrap();
-
-        // Build all_headers for verification (everything except authorization)
-        let mut all_headers: Vec<(String, String)> = base_headers.clone();
-        for (name, value) in &signed {
-            if name != "authorization" {
-                all_headers.push((name.clone(), value.clone()));
-            }
-        }
-        all_headers.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let result = verify_request_signature(
-            key_id,
-            secret,
-            "GET",
-            "/",
-            "",
-            &all_headers,
-            body,
-            &auth_header,
-        );
-        t.assert_true("valid signature accepted", result);
-    }
-
-    #[test]
-    fn test_verify_request_signature_wrong_secret() {
-        let t = test_report!("verify_request_signature rejects wrong secret key");
-        let key_id = "AKIAIOSFODNN7EXAMPLE";
-        let real_secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
-        let wrong_secret = "WRONGSECRETWRONGSECRETWRONGSECRETWRONGSE";
-        let base_headers = vec![("host".to_string(), "sts.amazonaws.com".to_string())];
-        let body = b"";
-
-        // Sign with real secret
-        let signed = sign_request_at(
-            key_id,
-            real_secret,
-            None,
-            "GET",
-            "/",
-            "",
-            &base_headers,
-            body,
-            "us-east-1",
-            "sts",
-            "20250101",
-            "20250101T120000Z",
-        );
-
-        let auth_header = signed
-            .iter()
-            .find(|(n, _)| n == "authorization")
-            .map(|(_, v)| v.clone())
-            .unwrap();
-
-        let mut all_headers: Vec<(String, String)> = base_headers.clone();
-        for (name, value) in &signed {
-            if name != "authorization" {
-                all_headers.push((name.clone(), value.clone()));
-            }
-        }
-        all_headers.sort_by(|a, b| a.0.cmp(&b.0));
-
-        // Verify with wrong secret
-        let result = verify_request_signature(
-            key_id,
-            wrong_secret,
-            "GET",
-            "/",
-            "",
-            &all_headers,
-            body,
-            &auth_header,
-        );
-        t.assert_true("wrong secret rejected", !result);
-    }
-
-    #[test]
-    fn test_verify_request_signature_wrong_key_id() {
-        let t = test_report!("verify_request_signature rejects wrong access key ID");
-        let key_id = "AKIAIOSFODNN7EXAMPLE";
-        let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
-        let base_headers = vec![("host".to_string(), "sts.amazonaws.com".to_string())];
-
-        let signed = sign_request_at(
-            key_id,
-            secret,
-            None,
-            "GET",
-            "/",
-            "",
-            &base_headers,
-            b"",
-            "us-east-1",
-            "sts",
-            "20250101",
-            "20250101T120000Z",
-        );
-
-        let auth_header = signed
-            .iter()
-            .find(|(n, _)| n == "authorization")
-            .map(|(_, v)| v.clone())
-            .unwrap();
-
-        let mut all_headers: Vec<(String, String)> = base_headers.clone();
-        for (name, value) in &signed {
-            if name != "authorization" {
-                all_headers.push((name.clone(), value.clone()));
-            }
-        }
-        all_headers.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let result = verify_request_signature(
-            "AKIAWRONGKEYID12345",
-            secret,
-            "GET",
-            "/",
-            "",
-            &all_headers,
-            b"",
-            &auth_header,
-        );
-        t.assert_true("wrong key ID rejected", !result);
-    }
-
-    #[test]
-    fn test_verify_request_signature_with_body() {
-        let t = test_report!("verify_request_signature with non-empty body");
-        let key_id = "AKIAEXAMPLE";
-        let secret = "secretkey12345678901234567890123456789012";
+    fn test_verify_request_signature() {
+        let t = test_report!("verify_request_signature accepts only a matching signature");
+        const KEY: &str = "AKIAIOSFODNN7EXAMPLE";
+        const SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+        let body: &[u8] = b"{\"key\": \"value\"}";
         let base_headers = vec![
             ("host".to_string(), "s3.amazonaws.com".to_string()),
             ("content-type".to_string(), "application/json".to_string()),
         ];
-        let body = b"{\"key\": \"value\"}";
-
-        let signed = sign_request_at(
-            key_id,
-            secret,
-            None,
-            "PUT",
-            "/bucket/object",
-            "",
-            &base_headers,
-            body,
-            "us-west-2",
-            "s3",
-            "20250315",
-            "20250315T100000Z",
-        );
-
-        let auth_header = signed
-            .iter()
-            .find(|(n, _)| n == "authorization")
-            .map(|(_, v)| v.clone())
-            .unwrap();
-
-        let mut all_headers: Vec<(String, String)> = base_headers.clone();
-        for (name, value) in &signed {
-            if name != "authorization" {
-                all_headers.push((name.clone(), value.clone()));
+        let empty: &[u8] = b"";
+        // (case, body signed with KEY/SECRET, key ID and secret to verify with, body verified, expected)
+        let cases = [
+            ("valid, empty body", empty, KEY, SECRET, empty, true),
+            ("valid, with body", body, KEY, SECRET, body, true),
+            (
+                "wrong secret",
+                empty,
+                KEY,
+                "WRONGSECRETWRONGSECRETWRONGSECRETWRONGSE",
+                empty,
+                false,
+            ),
+            (
+                "wrong key ID",
+                empty,
+                "AKIAWRONGKEYID12345",
+                SECRET,
+                empty,
+                false,
+            ),
+            ("tampered body", body, KEY, SECRET, b"tampered", false),
+        ];
+        for (case, signed_body, key_id, secret, verified_body, expected) in cases {
+            let mut headers = base_headers.clone();
+            let mut auth = String::new();
+            for (name, value) in sign_request_at(
+                KEY,
+                SECRET,
+                None,
+                "PUT",
+                "/bucket/object",
+                "",
+                &base_headers,
+                signed_body,
+                "us-west-2",
+                "s3",
+                "20250315",
+                "20250315T100000Z",
+            ) {
+                if name == "authorization" {
+                    auth = value;
+                } else {
+                    headers.push((name, value));
+                }
             }
+            headers.sort();
+            let ok = verify_request_signature(
+                key_id,
+                secret,
+                "PUT",
+                "/bucket/object",
+                "",
+                &headers,
+                verified_body,
+                &auth,
+            );
+            t.assert_eq(case, &ok, &expected);
         }
-        all_headers.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let result = verify_request_signature(
-            key_id,
-            secret,
-            "PUT",
-            "/bucket/object",
-            "",
-            &all_headers,
-            body,
-            &auth_header,
+        t.assert_true(
+            "non-AWS auth header rejected",
+            !verify_request_signature(KEY, SECRET, "GET", "/", "", &[], b"", "Bearer some-token"),
         );
-        t.assert_true("body signature valid", result);
-
-        // Tampered body should fail
-        let result_tampered = verify_request_signature(
-            key_id,
-            secret,
-            "PUT",
-            "/bucket/object",
-            "",
-            &all_headers,
-            b"tampered",
-            &auth_header,
-        );
-        t.assert_true("tampered body rejected", !result_tampered);
-    }
-
-    #[test]
-    fn test_verify_request_signature_invalid_auth_header() {
-        let t = test_report!("verify_request_signature rejects non-AWS auth header");
-        let result = verify_request_signature(
-            "AKID",
-            "SECRET",
-            "GET",
-            "/",
-            "",
-            &[],
-            b"",
-            "Bearer some-token",
-        );
-        t.assert_true("non-AWS rejected", !result);
     }
 }

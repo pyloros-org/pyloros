@@ -870,8 +870,8 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_local_rejects_wrong_header_value() {
-        let t = test_report!("verify_local rejects when header value doesn't match local");
+    fn test_verify_local_header_value() {
+        let t = test_report!("verify_local passes only the matching header value");
         let (engine, _) = CredentialEngine::new(
             vec![make_credential_with_local(
                 "https://api.example.com/*",
@@ -883,50 +883,26 @@ mod tests {
         )
         .unwrap();
         let ri = RequestInfo::http("GET", "https", "api.example.com", None, "/test", None);
-        let mut headers = HeaderMap::new();
-        headers.insert("x-api-key", "wrong-value".parse().unwrap());
-        let result = engine.verify_local(&ri, &headers);
-        t.assert_true("should reject", result.is_err());
-        let err = result.unwrap_err();
-        t.assert_eq("type", &err.credential_type.as_str(), &"header");
-    }
-
-    #[test]
-    fn test_verify_local_passes_matching_header_value() {
-        let t = test_report!("verify_local passes when header value matches local");
-        let (engine, _) = CredentialEngine::new(
-            vec![make_credential_with_local(
-                "https://api.example.com/*",
-                "x-api-key",
-                "real-secret",
-                "expected-local",
-            )],
-            &Default::default(),
-        )
-        .unwrap();
-        let ri = RequestInfo::http("GET", "https", "api.example.com", None, "/test", None);
-        let mut headers = HeaderMap::new();
-        headers.insert("x-api-key", "expected-local".parse().unwrap());
-        let result = engine.verify_local(&ri, &headers);
-        t.assert_true("should pass", result.is_ok());
-    }
-
-    #[test]
-    fn test_verify_local_rejects_missing_header() {
-        let t = test_report!("verify_local rejects when header is missing entirely");
-        let (engine, _) = CredentialEngine::new(
-            vec![make_credential_with_local(
-                "https://api.example.com/*",
-                "x-api-key",
-                "real-secret",
-                "expected-local",
-            )],
-            &Default::default(),
-        )
-        .unwrap();
-        let ri = RequestInfo::http("GET", "https", "api.example.com", None, "/test", None);
-        let headers = HeaderMap::new();
-        let result = engine.verify_local(&ri, &headers);
-        t.assert_true("should reject", result.is_err());
+        // (case, x-api-key sent, should pass)
+        let cases = [
+            ("matching", Some("expected-local"), true),
+            ("wrong", Some("wrong-value"), false),
+            ("missing", None, false),
+        ];
+        for (case, sent, pass) in cases {
+            let mut headers = HeaderMap::new();
+            if let Some(v) = sent {
+                headers.insert("x-api-key", v.parse().unwrap());
+            }
+            let result = engine.verify_local(&ri, &headers);
+            t.assert_eq(case, &result.is_ok(), &pass);
+            if let Err(e) = result {
+                t.assert_eq(
+                    &format!("{case}: type"),
+                    &e.credential_type.as_str(),
+                    &"header",
+                );
+            }
+        }
     }
 }

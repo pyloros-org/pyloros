@@ -1755,39 +1755,35 @@ local_generated = true
     }
 
     #[test]
-    fn test_reject_local_value_and_local_generated_together() {
-        assert_config_rejects(
-            "Reject local_value and local_generated together",
-            "[[credentials]]\nurl = \"https://api.example.com/*\"\nheader = \"x-api-key\"\nvalue = \"secret\"\nlocal_value = \"local\"\nlocal_generated = true",
-            Some("mutually exclusive"),
-        );
-    }
-
-    #[test]
-    fn test_reject_credential_without_local_config() {
-        assert_config_rejects(
-            "Reject header credential without any local config",
-            "[[credentials]]\nurl = \"https://api.example.com/*\"\nheader = \"x-api-key\"\nvalue = \"secret\"",
-            Some("local_value or local_generated"),
-        );
-    }
-
-    #[test]
-    fn test_reject_sigv4_without_local_config() {
-        assert_config_rejects(
-            "Reject aws-sigv4 credential without local config",
-            "[[credentials]]\ntype = \"aws-sigv4\"\nurl = \"https://*.amazonaws.com/*\"\naccess_key_id = \"AKID\"\nsecret_access_key = \"SECRET\"",
-            Some("local credentials"),
-        );
-    }
-
-    #[test]
-    fn test_reject_local_generated_without_secrets_file() {
-        assert_config_rejects(
-            "Reject local_generated without generated_secrets_file",
-            "[[credentials]]\nurl = \"https://api.example.com/*\"\nheader = \"x-api-key\"\nvalue = \"secret\"\nlocal_generated = true",
-            Some("generated_secrets_file"),
-        );
+    fn test_reject_invalid_local_credential_config() {
+        let header = "[[credentials]]\nurl = \"https://api.example.com/*\"\nheader = \"x-api-key\"\nvalue = \"secret\"";
+        let sigv4 = "[[credentials]]\ntype = \"aws-sigv4\"\nurl = \"https://*.amazonaws.com/*\"\naccess_key_id = \"AKID\"\nsecret_access_key = \"SECRET\"";
+        // (title, extra fields, expected error substring)
+        let cases = [
+            (
+                "Reject local_value and local_generated together",
+                format!("{header}\nlocal_value = \"local\"\nlocal_generated = true"),
+                "mutually exclusive",
+            ),
+            (
+                "Reject header credential without any local config",
+                header.to_string(),
+                "local_value or local_generated",
+            ),
+            (
+                "Reject aws-sigv4 credential without local config",
+                sigv4.to_string(),
+                "local credentials",
+            ),
+            (
+                "Reject local_generated without generated_secrets_file",
+                format!("{header}\nlocal_generated = true"),
+                "generated_secrets_file",
+            ),
+        ];
+        for (title, toml, needle) in cases {
+            assert_config_rejects(title, &toml, Some(needle));
+        }
     }
 
     #[test]
@@ -1816,74 +1812,32 @@ local_generated = true
     // --- Credential template parsing tests ---
 
     #[test]
-    fn test_parse_credential_template_simple_var() {
-        let t = test_report!("parse_credential_template parses bare ${VAR}");
-        let parsed = parse_credential_template("${TOKEN}").unwrap();
-        t.assert_eq(
-            "Variable form",
-            &parsed,
-            &CredentialTemplate::Variable {
-                prefix: String::new(),
-                var_name: "TOKEN".to_string(),
-                suffix: String::new(),
-            },
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_template_prefix_suffix() {
-        let t = test_report!("parse_credential_template captures prefix and suffix");
-        let parsed = parse_credential_template("Bearer ${TOKEN}!").unwrap();
-        t.assert_eq(
-            "Variable with prefix/suffix",
-            &parsed,
-            &CredentialTemplate::Variable {
-                prefix: "Bearer ".to_string(),
-                var_name: "TOKEN".to_string(),
-                suffix: "!".to_string(),
-            },
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_template_literal() {
-        let t = test_report!("parse_credential_template returns Literal for plain string");
-        let parsed = parse_credential_template("plain-value").unwrap();
-        t.assert_eq(
-            "Literal",
-            &parsed,
-            &CredentialTemplate::Literal("plain-value".to_string()),
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_template_rejects_multiple_vars() {
-        let err = parse_credential_template("${A}-${B}").unwrap_err();
-        assert!(
-            format!("{}", err).contains("at most one"),
-            "expected 'at most one' error, got: {}",
-            err
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_template_rejects_unclosed() {
-        let err = parse_credential_template("Bearer ${TOKEN").unwrap_err();
-        assert!(
-            format!("{}", err).contains("unclosed"),
-            "expected 'unclosed' error, got: {}",
-            err
-        );
-    }
-
-    #[test]
-    fn test_parse_credential_template_rejects_empty_var() {
-        let err = parse_credential_template("${}").unwrap_err();
-        assert!(
-            format!("{}", err).contains("empty"),
-            "expected 'empty' error, got: {}",
-            err
-        );
+    fn test_parse_credential_template() {
+        let t = test_report!("parse_credential_template splits out one ${VAR}");
+        let var = |prefix: &str, var_name: &str, suffix: &str| CredentialTemplate::Variable {
+            prefix: prefix.to_string(),
+            var_name: var_name.to_string(),
+            suffix: suffix.to_string(),
+        };
+        // (input, Ok(parsed) or Err(substring of the error))
+        let cases = [
+            ("${TOKEN}", Ok(var("", "TOKEN", ""))),
+            ("Bearer ${TOKEN}!", Ok(var("Bearer ", "TOKEN", "!"))),
+            (
+                "plain-value",
+                Ok(CredentialTemplate::Literal("plain-value".to_string())),
+            ),
+            ("${A}-${B}", Err("at most one")),
+            ("Bearer ${TOKEN", Err("unclosed")),
+            ("${}", Err("empty")),
+        ];
+        for (input, expected) in cases {
+            match (parse_credential_template(input), expected) {
+                (Ok(got), Ok(want)) => t.assert_eq(input, &got, &want),
+                (Err(e), Err(needle)) => t.assert_contains(input, &e.to_string(), needle),
+                (got, want) => panic!("{input}: got {got:?}, expected {want:?}"),
+            }
+        }
     }
 
     // --- Random generation tests ---
