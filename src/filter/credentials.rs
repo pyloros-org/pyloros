@@ -127,7 +127,7 @@ fn resolve_credential(
             local,
         } => {
             let template = parse_credential_template(value)?;
-            let resolved_value = template.resolve_with(&lookup)?;
+            let resolved_value = template.resolve_with(lookup)?;
             let url_pattern = UrlPattern::new(url)?;
 
             let (prefix, suffix) = match &template {
@@ -139,7 +139,7 @@ fn resolve_credential(
 
             let resolved_local = match local {
                 LocalHeaderConfig::Value(v) => {
-                    let local_value = resolve_credential_value_with(v, &lookup)?;
+                    let local_value = resolve_credential_value_with(v, lookup)?;
                     ResolvedLocalHeader {
                         prefix,
                         value: local_value,
@@ -188,11 +188,11 @@ fn resolve_credential(
         } => {
             let akid_template = parse_credential_template(access_key_id)?;
             let sak_template = parse_credential_template(secret_access_key)?;
-            let resolved_akid = akid_template.resolve_with(&lookup)?;
-            let resolved_sak = sak_template.resolve_with(&lookup)?;
+            let resolved_akid = akid_template.resolve_with(lookup)?;
+            let resolved_sak = sak_template.resolve_with(lookup)?;
             let session_token = session_token
                 .as_deref()
-                .map(|t| resolve_credential_value_with(t, &lookup))
+                .map(|t| resolve_credential_value_with(t, lookup))
                 .transpose()?;
             let url_pattern = UrlPattern::new(url)?;
 
@@ -201,8 +201,8 @@ fn resolve_credential(
                     access_key_id: local_akid,
                     secret_access_key: local_sak,
                 } => {
-                    let akid = resolve_credential_value_with(local_akid, &lookup)?;
-                    let sak = resolve_credential_value_with(local_sak, &lookup)?;
+                    let akid = resolve_credential_value_with(local_akid, lookup)?;
+                    let sak = resolve_credential_value_with(local_sak, lookup)?;
                     ResolvedLocalSigV4 {
                         access_key_id: akid,
                         secret_access_key: sak,
