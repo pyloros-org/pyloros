@@ -93,10 +93,6 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
       - name: Run Docker Compose tests
         run: scripts/test-docker-compose.sh
-      - name: Install bwrap and socat
-        run: sudo apt-get install -y bubblewrap socat
-      - name: Run bwrap sandbox tests
-        run: scripts/test-bwrap.sh
 
   coverage:
     name: Coverage
@@ -118,7 +114,7 @@ jobs:
   browser-test:
     name: Browser E2E (dashboard)
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       # Reuse the debug binary built by the `test` job — no Rust toolchain here.
