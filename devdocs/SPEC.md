@@ -234,7 +234,7 @@ The `direct_https_bind` field is optional. When set, the proxy spawns an additio
 the standard proxy listener. Both can run simultaneously. The standard proxy listener handles `HTTP_PROXY`
 traffic; the direct HTTPS listener handles transparent TLS interception.
 
-**Integration with `/etc/hosts`:** In a bwrap sandbox, an `/etc/hosts` file maps allowed hostnames to
+**Integration with `/etc/hosts`:** In a sandbox, an `/etc/hosts` file maps allowed hostnames to
 the loopback address where pyloros listens. Programs connect to what they think is the real server, but
 traffic is routed to the proxy for filtering and forwarding.
 
@@ -612,8 +612,7 @@ Every credential entry must have a corresponding **local credential** — a subs
 
 The `bind_address` field accepts either a TCP socket address (`host:port`) or a Unix domain socket
 path (any value containing `/`). When a Unix path is given, the proxy removes any stale socket file
-before binding. This enables communication via bind-mounted Unix sockets in sandboxed environments
-(see Bubblewrap Sandbox below).
+before binding. This enables communication via bind-mounted Unix sockets in sandboxed environments.
 
 ```toml
 [proxy]
@@ -820,52 +819,6 @@ behavior and network isolation.
 
 When proxy authentication is enabled, the compose file passes the proxy secret to the workload
 container via Docker Compose environment variables or secrets.
-
-### Bubblewrap Sandbox
-
-A shell script (`scripts/pyloros-bwrap.sh`) provides a lightweight alternative to Docker for running
-commands with network isolation on Linux. It uses `bwrap` (bubblewrap) with `--unshare-net` to cut
-off all network access, communicating with the proxy via a Unix domain socket bind-mounted into the
-namespace. Inside the sandbox, `socat` bridges a local TCP port to the Unix socket so that standard
-`HTTP_PROXY`/`HTTPS_PROXY` environment variables work with unmodified clients.
-
-Architecture:
-```
-Host:  pyloros proxy ── listens on /tmp/pyloros-bwrap.XXXX/proxy.sock
-                                          │ (bind-mounted)
-bwrap:  socat TCP-LISTEN:8080 ── UNIX-CONNECT:/run/pyloros-proxy.sock
-         ↑
-        sandboxed command (HTTP_PROXY=http://127.0.0.1:8080)
-```
-
-The script handles: prerequisite checks (`bwrap`, `socat`, pyloros binary), temp directory and
-socket lifecycle, proxy startup/shutdown, CA cert mounting, environment variable injection, and
-cleanup on exit. A companion test script (`scripts/test-bwrap.sh`) verifies allowed/blocked behavior
-and network isolation, following the same pattern as the Docker Compose tests.
-
-#### Direct HTTPS mode (`--direct-https`)
-
-When the `--direct-https` flag is passed, the bwrap script additionally:
-1. Starts pyloros with a second Unix socket for direct HTTPS connections (`direct.sock`)
-2. Generates `/etc/hosts` via `pyloros generate-hosts` mapping allowed hostnames to a loopback address (e.g. `127.0.0.12`)
-3. Runs a second socat bridge: `127.0.0.12:443` → `direct.sock`
-4. Mounts the generated hosts file into bwrap as `/etc/hosts`
-
-This eliminates the need for `HTTP_PROXY` env vars for HTTPS traffic — programs connect directly to
-hostnames that resolve to the proxy's listener. The standard proxy mode remains active for plain HTTP
-traffic (e.g. apt) and as a fallback.
-
-Architecture with `--direct-https`:
-```
-Host:  pyloros proxy ── proxy.sock (explicit proxy mode)
-                     └─ direct.sock (direct HTTPS mode)
-                                          │ (bind-mounted)
-bwrap:  socat TCP-LISTEN:8080 ── UNIX-CONNECT:/run/pyloros-proxy.sock  (for HTTP_PROXY)
-        socat TCP-LISTEN:443,bind=127.0.0.12 ── UNIX-CONNECT:/run/pyloros-direct.sock  (for direct HTTPS)
-         ↑
-        /etc/hosts: 127.0.0.12 github.com api.example.com ...
-        sandboxed command (connects to github.com:443 → hits 127.0.0.12:443 → proxy)
-```
 
 ## Documentation
 
