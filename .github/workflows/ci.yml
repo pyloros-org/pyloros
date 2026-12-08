@@ -114,7 +114,7 @@ jobs:
   browser-test:
     name: Browser E2E (dashboard)
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       # Reuse the debug binary built by the `test` job — no Rust toolchain here.
