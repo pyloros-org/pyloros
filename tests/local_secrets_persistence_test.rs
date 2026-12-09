@@ -269,3 +269,97 @@ local_env_name = "LOCAL_A"
 
     let _ = shutdown_tx.send(());
 }
+
+/// Removing the last generated credential on reload empties the secrets file
+/// instead of leaving the old values in it.
+#[tokio::test]
+async fn test_reload_removes_last_generated_secret() {
+    let t = test_report!("Reload drops the last generated secret from the file");
+    let ca = TestCa::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let secrets_path = dir.path().join("secrets.env");
+    let config_path = dir.path().join("config.toml");
+
+    let initial = build_config(
+        &ca,
+        &secrets_path,
+        r#"
+[[credentials]]
+url = "https://a.example.com/*"
+header = "x-a"
+value = "real-a"
+local_generated = true
+local_env_name = "LOCAL_A"
+"#,
+    );
+    std::fs::write(&config_path, &initial).unwrap();
+
+    let config = pyloros::Config::from_file(&config_path).unwrap();
+    let mut server = pyloros::ProxyServer::new(config)
+        .unwrap()
+        .with_config_path(config_path.clone());
+    let reload_tx = server.reload_trigger();
+    let reload_complete = server.reload_complete_notify();
+    let _addr = server.bind().await.unwrap().tcp_addr();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = server.serve(shutdown_rx).await;
+    });
+
+    t.assert_true(
+        "LOCAL_A present before",
+        read_secrets_file(&secrets_path).contains_key("LOCAL_A"),
+    );
+
+    std::fs::write(&config_path, build_config(&ca, &secrets_path, "")).unwrap();
+    let notified = reload_complete.notified();
+    reload_tx.send(()).await.unwrap();
+    notified.await;
+
+    t.assert_true(
+        "LOCAL_A removed",
+        !read_secrets_file(&secrets_path).contains_key("LOCAL_A"),
+    );
+
+    let _ = shutdown_tx.send(());
+}
+
+/// The secrets file is replaced by rename, not rewritten in place: a sandbox
+/// reading it mid-write sees either the old or the new file, never a partial one.
+/// The new file is 0600 even when the old one had broader permissions.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_secrets_file_replaced_atomically() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let t = test_report!("Secrets file is replaced via rename with 0600 permissions");
+    let ca = TestCa::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let secrets_path = dir.path().join("secrets.env");
+    std::fs::write(&secrets_path, "OTHER=x\n").unwrap();
+    std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let old_ino = std::fs::metadata(&secrets_path).unwrap().ino();
+
+    let config_toml = build_config(
+        &ca,
+        &secrets_path,
+        r#"
+[[credentials]]
+url = "https://example.com/*"
+header = "x-api-key"
+value = "real-secret"
+local_generated = true
+local_env_name = "LOCAL_API_KEY"
+"#,
+    );
+    let _server = pyloros::ProxyServer::new(pyloros::Config::parse(&config_toml).unwrap()).unwrap();
+
+    let meta = std::fs::metadata(&secrets_path).unwrap();
+    t.assert_true("file replaced (new inode)", meta.ino() != old_ino);
+    t.assert_eq("mode is 0600", &(meta.mode() & 0o777), &0o600);
+    t.assert_true(
+        "new file has LOCAL_API_KEY",
+        read_secrets_file(&secrets_path).contains_key("LOCAL_API_KEY"),
+    );
+    let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+    t.assert_eq("no temp files left behind", &leftovers, &1);
+}

@@ -97,9 +97,6 @@ pub struct ProxyServer {
     reload_rx: Option<tokio::sync::mpsc::Receiver<()>>,
     /// Notified after each completed reload attempt (success or failure).
     reload_complete: Arc<tokio::sync::Notify>,
-    /// Generated secrets from local credentials (written to env file at startup).
-    #[allow(dead_code)]
-    generated_secrets: Vec<GeneratedSecret>,
 }
 
 impl ProxyServer {
@@ -131,11 +128,13 @@ impl ProxyServer {
         };
 
         // Build credential engine
-        let (credential_engine, generated_secrets) =
-            CredentialEngine::new(config.credentials.clone(), &existing_secrets)?;
-        let credential_engine = Arc::new(credential_engine);
+        let credential_engine = Arc::new(CredentialEngine::new(
+            config.credentials.clone(),
+            &existing_secrets,
+        )?);
 
         // Write secrets file if needed
+        let generated_secrets = credential_engine.generated_secrets();
         if !generated_secrets.is_empty() {
             let path = config
                 .proxy
@@ -144,7 +143,7 @@ impl ProxyServer {
                 .ok_or_else(|| {
                     Error::config("generated local credentials require generated_secrets_file")
                 })?;
-            write_secrets_file(path, &generated_secrets)?;
+            write_secrets_file(path, generated_secrets)?;
             tracing::info!(path = %path, count = generated_secrets.len(), "Wrote generated secrets file");
         }
 
@@ -212,7 +211,6 @@ impl ProxyServer {
             reload_tx: None,
             reload_rx: None,
             reload_complete: Arc::new(tokio::sync::Notify::new()),
-            generated_secrets,
         })
     }
 
@@ -252,7 +250,6 @@ impl ProxyServer {
             reload_tx: None,
             reload_rx: None,
             reload_complete: Arc::new(tokio::sync::Notify::new()),
-            generated_secrets: Vec::new(),
         }
     }
 
@@ -552,42 +549,32 @@ impl ProxyServer {
         // Compile new credential engine, preserving any locals already in our
         // file so existing sandboxes keep working.
         let existing_secrets: std::collections::HashMap<String, String> = self
-            .generated_secrets
+            .credential_engine
+            .generated_secrets()
             .iter()
             .map(|s| (s.env_name.clone(), s.value.clone()))
             .collect();
-        let (new_creds, new_generated) = match CredentialEngine::new(
+        let new_creds = match CredentialEngine::new(
             new_config.credentials.clone(),
             &existing_secrets,
         ) {
-            Ok(pair) => pair,
+            Ok(engine) => Arc::new(engine),
             Err(e) => {
                 tracing::error!(error = %e, "Config reload failed: credential compilation error");
                 self.reload_complete.notify_waiters();
                 return;
             }
         };
-        let new_creds = Arc::new(new_creds);
 
         // Rewrite secrets file so additions/removals from the new config are
         // reflected on disk.
-        if !new_generated.is_empty() {
-            let path = match new_config.proxy.generated_secrets_file.as_ref() {
-                Some(p) => p,
-                None => {
-                    tracing::error!(
-                        "Config reload failed: generated local credentials require generated_secrets_file"
-                    );
-                    self.reload_complete.notify_waiters();
-                    return;
-                }
-            };
-            if let Err(e) = write_secrets_file(path, &new_generated) {
+        if let Some(path) = new_config.proxy.generated_secrets_file.as_ref() {
+            if let Err(e) = write_secrets_file(path, new_creds.generated_secrets()) {
                 tracing::error!(error = %e, path = %path, "Config reload failed: cannot write secrets file");
                 self.reload_complete.notify_waiters();
                 return;
             }
-            tracing::info!(path = %path, count = new_generated.len(), "Rewrote generated secrets file");
+            tracing::info!(path = %path, count = new_creds.generated_secrets().len(), "Rewrote generated secrets file");
         }
 
         // Re-resolve auth credentials
@@ -632,7 +619,6 @@ impl ProxyServer {
         self.credential_engine = new_creds;
         self.resolved_auth = new_auth;
         self.config = new_config;
-        self.generated_secrets = new_generated;
 
         // Broadcast new tunnel handler to all listeners (proxy + direct HTTPS)
         let _ = tunnel_handler_tx.send(Arc::new(self.make_tunnel_handler()));
@@ -808,54 +794,30 @@ fn read_secrets_file(path: &str) -> Result<std::collections::HashMap<String, Str
     Ok(map)
 }
 
-/// Write generated secrets to a KEY=value env file with restricted permissions.
-///
-/// On Unix the file is opened with mode 0o600 atomically (no chmod-after-create
-/// window in which a third party could read the file). On non-Unix platforms
-/// permissions are not set explicitly.
+/// Write generated secrets to a KEY=value env file with 0600 permissions (Unix),
+/// via a temp file in the same directory renamed over the target, so readers
+/// never see a partially written file.
 fn write_secrets_file(path: &str, secrets: &[GeneratedSecret]) -> Result<()> {
     use std::io::Write;
     let path = std::path::Path::new(path);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            Error::config(format!(
-                "cannot create directory for secrets file '{}': {}",
-                path.display(),
-                e
-            ))
-        })?;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-        // If the file already exists with broader permissions, OpenOptions::mode
-        // is a no-op for the existing file — fix it explicitly.
-        if path.exists() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    let mut file = opts.open(path).map_err(|e| {
+    let err = |what: &str, e: std::io::Error| {
         Error::config(format!(
-            "cannot create secrets file '{}': {}",
+            "cannot {} secrets file '{}': {}",
+            what,
             path.display(),
             e
         ))
-    })?;
+    };
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    std::fs::create_dir_all(dir).map_err(|e| err("create directory for", e))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| err("create", e))?;
     for secret in secrets {
-        writeln!(file, "{}={}", secret.env_name, secret.value).map_err(|e| {
-            Error::config(format!(
-                "cannot write secrets file '{}': {}",
-                path.display(),
-                e
-            ))
-        })?;
+        writeln!(tmp, "{}={}", secret.env_name, secret.value).map_err(|e| err("write", e))?;
     }
+    tmp.persist(path).map_err(|e| err("replace", e.error))?;
     Ok(())
 }
 

@@ -28,6 +28,7 @@ use crate::filter::dynamic_whitelist::{DynamicWhitelist, maybe_whitelist_redirec
 /// are forwarded unchanged with no whitelisting. Real LFS batch responses are
 /// small (a few KiB to a few hundred KiB for big repos); 10 MiB is generous.
 const LFS_BATCH_RESPONSE_INSPECT_CAP_BYTES: usize = 10 * 1024 * 1024;
+use crate::filter::LocalCredentialMismatch;
 use crate::filter::lfs;
 use crate::filter::matcher::UrlPattern;
 use crate::filter::pktline;
@@ -134,6 +135,41 @@ impl TunnelHandler {
     }
 
     /// Build the first matching credential info for the audit entry.
+    fn reject_local_mismatch(
+        &self,
+        mismatch: LocalCredentialMismatch,
+        method: &str,
+        full_url: &str,
+        host: &str,
+    ) -> Response<BoxBody<Bytes, hyper::Error>> {
+        tracing::warn!(url = %full_url, cred_url = %mismatch.credential_url, "Local credential mismatch");
+        self.logger.emit_audit(AuditEntry {
+            timestamp: crate::audit::now_iso8601(),
+            event: AuditEvent::RequestBlocked,
+            method: method.to_string(),
+            url: full_url.to_string(),
+            host: host.to_string(),
+            scheme: "https".to_string(),
+            protocol: "https".to_string(),
+            decision: AuditDecision::Blocked,
+            reason: AuditReason::LocalCredentialMismatch,
+            credential: Some(AuditCredential {
+                cred_type: mismatch.credential_type,
+                url_pattern: mismatch.credential_url,
+            }),
+            git: None,
+            request_body: None,
+            request_body_encoding: None,
+            response_body: None,
+            response_body_encoding: None,
+            body_truncated: None,
+            permissive_duration_secs: None,
+            permissive_source: None,
+            redirect_target: None,
+        });
+        local_credential_mismatch_response(method, full_url)
+    }
+
     fn audit_credential(&self, request_info: &RequestInfo) -> Option<AuditCredential> {
         self.credential_engine
             .matched_credential_infos(request_info)
@@ -508,32 +544,7 @@ impl TunnelHandler {
                     &parts.headers,
                     &body_bytes,
                 ) {
-                    tracing::warn!(url = %full_url, cred_url = %mismatch.credential_url, "Local credential mismatch");
-                    self.logger.emit_audit(AuditEntry {
-                        timestamp: crate::audit::now_iso8601(),
-                        event: AuditEvent::RequestBlocked,
-                        method: method.clone(),
-                        url: full_url.clone(),
-                        host: host.to_string(),
-                        scheme: "https".to_string(),
-                        protocol: "https".to_string(),
-                        decision: AuditDecision::Blocked,
-                        reason: AuditReason::LocalCredentialMismatch,
-                        credential: Some(AuditCredential {
-                            cred_type: mismatch.credential_type.clone(),
-                            url_pattern: mismatch.credential_url.clone(),
-                        }),
-                        git: None,
-                        request_body: None,
-                        request_body_encoding: None,
-                        response_body: None,
-                        response_body_encoding: None,
-                        body_truncated: None,
-                        permissive_duration_secs: None,
-                        permissive_source: None,
-                        redirect_target: None,
-                    });
-                    return Ok(local_credential_mismatch_response(&method, &full_url));
+                    return Ok(self.reject_local_mismatch(mismatch, &method, &full_url, host));
                 }
 
                 // Allowed after branch check (or permitted through in permissive mode)
@@ -632,32 +643,7 @@ impl TunnelHandler {
                     &parts.headers,
                     &body_bytes,
                 ) {
-                    tracing::warn!(url = %full_url, cred_url = %mismatch.credential_url, "Local credential mismatch");
-                    self.logger.emit_audit(AuditEntry {
-                        timestamp: crate::audit::now_iso8601(),
-                        event: AuditEvent::RequestBlocked,
-                        method: method.clone(),
-                        url: full_url.clone(),
-                        host: host.to_string(),
-                        scheme: "https".to_string(),
-                        protocol: "https".to_string(),
-                        decision: AuditDecision::Blocked,
-                        reason: AuditReason::LocalCredentialMismatch,
-                        credential: Some(AuditCredential {
-                            cred_type: mismatch.credential_type.clone(),
-                            url_pattern: mismatch.credential_url.clone(),
-                        }),
-                        git: None,
-                        request_body: None,
-                        request_body_encoding: None,
-                        response_body: None,
-                        response_body_encoding: None,
-                        body_truncated: None,
-                        permissive_duration_secs: None,
-                        permissive_source: None,
-                        redirect_target: None,
-                    });
-                    return Ok(local_credential_mismatch_response(&method, &full_url));
+                    return Ok(self.reject_local_mismatch(mismatch, &method, &full_url, host));
                 }
 
                 // Allowed after LFS check (or permitted through in permissive mode)
@@ -707,6 +693,13 @@ impl TunnelHandler {
                             e
                         })?
                         .to_bytes();
+                    if let Err(mismatch) = self.credential_engine.verify_local_with_body(
+                        &request_info,
+                        &parts.headers,
+                        &body_bytes,
+                    ) {
+                        return Ok(self.reject_local_mismatch(mismatch, &method, &full_url, host));
+                    }
                     super::strip_hop_by_hop_headers(&mut parts.headers);
                     self.credential_engine.inject_with_body(
                         &request_info,
@@ -755,32 +748,7 @@ impl TunnelHandler {
             .credential_engine
             .verify_local(&request_info, req.headers())
         {
-            tracing::warn!(url = %full_url, cred_url = %mismatch.credential_url, "Local credential mismatch");
-            self.logger.emit_audit(AuditEntry {
-                timestamp: crate::audit::now_iso8601(),
-                event: AuditEvent::RequestBlocked,
-                method: method.clone(),
-                url: full_url.clone(),
-                host: host.to_string(),
-                scheme: "https".to_string(),
-                protocol: "https".to_string(),
-                decision: AuditDecision::Blocked,
-                reason: AuditReason::LocalCredentialMismatch,
-                credential: Some(AuditCredential {
-                    cred_type: mismatch.credential_type.clone(),
-                    url_pattern: mismatch.credential_url.clone(),
-                }),
-                git: None,
-                request_body: None,
-                request_body_encoding: None,
-                response_body: None,
-                response_body_encoding: None,
-                body_truncated: None,
-                permissive_duration_secs: None,
-                permissive_source: None,
-                redirect_target: None,
-            });
-            return Ok(local_credential_mismatch_response(&method, &full_url));
+            return Ok(self.reject_local_mismatch(mismatch, &method, &full_url, host));
         }
 
         // Forward the request to the actual server
@@ -824,32 +792,7 @@ impl TunnelHandler {
                 &parts.headers,
                 &body_bytes,
             ) {
-                tracing::warn!(url = %full_url, cred_url = %mismatch.credential_url, "Local SigV4 credential mismatch");
-                self.logger.emit_audit(AuditEntry {
-                    timestamp: crate::audit::now_iso8601(),
-                    event: AuditEvent::RequestBlocked,
-                    method: method.clone(),
-                    url: full_url.clone(),
-                    host: host.to_string(),
-                    scheme: "https".to_string(),
-                    protocol: "https".to_string(),
-                    decision: AuditDecision::Blocked,
-                    reason: AuditReason::LocalCredentialMismatch,
-                    credential: Some(AuditCredential {
-                        cred_type: mismatch.credential_type.clone(),
-                        url_pattern: mismatch.credential_url.clone(),
-                    }),
-                    git: None,
-                    request_body: None,
-                    request_body_encoding: None,
-                    response_body: None,
-                    response_body_encoding: None,
-                    body_truncated: None,
-                    permissive_duration_secs: None,
-                    permissive_source: None,
-                    redirect_target: None,
-                });
-                return Ok(local_credential_mismatch_response(&method, &full_url));
+                return Ok(self.reject_local_mismatch(mismatch, &method, &full_url, host));
             }
 
             // Now modify headers for upstream forwarding.

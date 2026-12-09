@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{ReportingClient, TestCa, TestProxy, TestUpstream, echo_handler, rule, test_client};
+use common::{
+    ReportingClient, TestCa, TestProxy, TestUpstream, echo_handler, rule, rule_with_body_log,
+    test_client,
+};
 use pyloros::config::{Credential, LocalHeaderConfig};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
@@ -118,7 +121,7 @@ async fn test_credential_authorization_bearer() {
 fn test_bearer_template_prefix_handling() {
     let t = test_report!("Bearer ${TOKEN} template strips prefix on verify");
     let lookup = |name: &str| (name == "CREDTEST_REAL_TOKEN").then(|| "real-bearer-token".into());
-    let (engine, _) = pyloros::CredentialEngine::new_with_lookup(
+    let engine = pyloros::CredentialEngine::new_with_lookup(
         vec![Credential::Header {
             url: "https://localhost/*".to_string(),
             header: "authorization".to_string(),
@@ -199,8 +202,8 @@ local_generated = true
 local_env_name = "EXPLICIT_LOCAL_NAME"
 "#;
     let cfg = pyloros::Config::parse(toml).unwrap();
-    let (_engine, generated) =
-        pyloros::CredentialEngine::new(cfg.credentials, &Default::default()).unwrap();
+    let engine = pyloros::CredentialEngine::new(cfg.credentials, &Default::default()).unwrap();
+    let generated = engine.generated_secrets();
     t.assert_eq("one secret generated", &generated.len(), &1usize);
     t.assert_eq(
         "env_name from explicit field",
@@ -348,7 +351,7 @@ fn test_credential_with_env_var() {
     // process environment — set_var/remove_var are unsafe under Rust 2024 and race
     // with the parallel test threads (libtest + tokio/DNS/TLS getenv calls).
     let lookup = |name: &str| (name == "TEST_CRED_E2E_SECRET").then(|| "env-resolved-value".into());
-    let (engine, _) = pyloros::CredentialEngine::new_with_lookup(
+    let engine = pyloros::CredentialEngine::new_with_lookup(
         vec![cred(
             "https://localhost/*",
             "x-api-key",
@@ -372,56 +375,55 @@ fn test_credential_with_env_var() {
 
 #[tokio::test]
 async fn test_local_credential_mismatch_returns_403() {
-    let t = test_report!("Wrong local credential returns 403 Forbidden");
+    let t = test_report!("Wrong or missing local credential returns 403 Forbidden");
+    // (case, log_body rule, x-api-key header sent)
+    let cases = [
+        ("wrong", false, Some("wrong-local-value")),
+        ("missing", false, None),
+        ("wrong, log_body", true, Some("wrong-local-value")),
+        ("missing, log_body", true, None),
+    ];
     let ca = TestCa::generate();
     let upstream = TestUpstream::builder(&ca, echo_handler())
         .report(&t, "echo")
         .start()
         .await;
-    let proxy = TestProxy::builder(&ca, vec![rule("*", "https://localhost/*")], upstream.port())
-        .credentials(vec![cred(
-            "https://localhost/*",
-            "x-api-key",
+    for (case, log_body, header) in cases {
+        let r = if log_body {
+            rule_with_body_log("*", "https://localhost/*")
+        } else {
+            rule("*", "https://localhost/*")
+        };
+        let proxy = TestProxy::builder(&ca, vec![r], upstream.port())
+            .credentials(vec![cred(
+                "https://localhost/*",
+                "x-api-key",
+                "real-secret",
+            )])
+            .report(&t)
+            .start()
+            .await;
+        let client = ReportingClient::new(&t, proxy.addr(), &ca);
+        let resp = match header {
+            Some(v) => {
+                client
+                    .get_with_header("https://localhost/test", "x-api-key", v)
+                    .await
+            }
+            None => client.get("https://localhost/test").await,
+        };
+        t.assert_eq(
+            &format!("{case}: status 403"),
+            &resp.status().as_u16(),
+            &403u16,
+        );
+        let body = resp.text().await.unwrap();
+        t.assert_not_contains(
+            &format!("{case}: real secret not sent"),
+            &body,
             "real-secret",
-        )])
-        .report(&t)
-        .start()
-        .await;
-    let client = ReportingClient::new(&t, proxy.addr(), &ca);
-
-    // Send wrong local value
-    let resp = client
-        .get_with_header("https://localhost/test", "x-api-key", "wrong-local-value")
-        .await;
-    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
-
-    proxy.shutdown();
-    upstream.shutdown();
-}
-
-#[tokio::test]
-async fn test_missing_local_credential_returns_403() {
-    let t = test_report!("Missing local credential returns 403 Forbidden");
-    let ca = TestCa::generate();
-    let upstream = TestUpstream::builder(&ca, echo_handler())
-        .report(&t, "echo")
-        .start()
-        .await;
-    let proxy = TestProxy::builder(&ca, vec![rule("*", "https://localhost/*")], upstream.port())
-        .credentials(vec![cred(
-            "https://localhost/*",
-            "x-api-key",
-            "real-secret",
-        )])
-        .report(&t)
-        .start()
-        .await;
-    let client = ReportingClient::new(&t, proxy.addr(), &ca);
-
-    // Send without the header at all
-    let resp = client.get("https://localhost/test").await;
-    t.assert_eq("status 403", &resp.status().as_u16(), &403u16);
-
-    proxy.shutdown();
+        );
+        proxy.shutdown();
+    }
     upstream.shutdown();
 }
